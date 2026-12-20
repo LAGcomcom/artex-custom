@@ -2,7 +2,25 @@
 
 import * as React from "react";
 
-import type { Graph as G6Graph } from "@antv/g6";
+import {
+  Background,
+  BackgroundVariant,
+  Controls,
+  Handle,
+  MarkerType,
+  MiniMap,
+  type NodeProps,
+  Panel,
+  Position,
+  ReactFlow,
+  ReactFlowProvider,
+  type Edge as RFEdge,
+  type Node as RFNode,
+  useEdgesState,
+  useNodesState,
+} from "@xyflow/react";
+import "@xyflow/react/dist/style.css";
+
 import { AppWindow, Building2, Globe, Link2, type LucideIcon, Radio, RefreshCw, Server, Waypoints } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -22,59 +40,25 @@ import { coverageGraphReducer, initCoverageGraphState } from "../_state/coverage
 const FOLD_LIMIT = 20;
 const FOLD_STEP = 20;
 
+// Layered left-to-right canvas geometry, matching the exploration graph.
+const COL_W = 300;
+const ROW_H = 118;
+
 type Kind = CoverageGraphNode["kind"];
 
-type KindMeta = { label: string; icon: LucideIcon; iconBg: string; hex: string; size: number };
+type KindMeta = { label: string; icon: LucideIcon; iconBg: string; hex: string };
 
 const kindMeta: Record<Kind, KindMeta> = {
-  company: { label: t("Company"), icon: Building2, iconBg: "bg-slate-500", hex: "#64748b", size: 46 },
-  root_domain: { label: t("Root domain"), icon: Globe, iconBg: "bg-indigo-500", hex: "#6366f1", size: 38 },
-  subdomain: { label: t("Subdomain"), icon: Waypoints, iconBg: "bg-blue-500", hex: "#3b82f6", size: 30 },
-  ip: { label: "IP", icon: Server, iconBg: "bg-cyan-600", hex: "#0891b2", size: 28 },
-  service: { label: t("Service"), icon: Radio, iconBg: "bg-amber-500", hex: "#f59e0b", size: 26 },
-  app: { label: t("App"), icon: AppWindow, iconBg: "bg-fuchsia-500", hex: "#d946ef", size: 26 },
-  endpoint: { label: t("Endpoint"), icon: Link2, iconBg: "bg-rose-500", hex: "#f43f5e", size: 20 },
+  company: { label: t("Company"), icon: Building2, iconBg: "bg-slate-500", hex: "#64748b" },
+  root_domain: { label: t("Root domain"), icon: Globe, iconBg: "bg-indigo-500", hex: "#6366f1" },
+  subdomain: { label: t("Subdomain"), icon: Waypoints, iconBg: "bg-blue-500", hex: "#3b82f6" },
+  ip: { label: "IP", icon: Server, iconBg: "bg-cyan-600", hex: "#0891b2" },
+  service: { label: t("Service"), icon: Radio, iconBg: "bg-amber-500", hex: "#f59e0b" },
+  app: { label: t("App"), icon: AppWindow, iconBg: "bg-fuchsia-500", hex: "#d946ef" },
+  endpoint: { label: t("Endpoint"), icon: Link2, iconBg: "bg-rose-500", hex: "#f43f5e" },
 };
 
-// G6 node icons use the platform's lucide icons: render lucide SVG paths (v1.22) as white-stroked
-// data URIs for node iconSrc (white reads well on both solid and gray fills). Hand-inlined to avoid react-dom/server
-// issues in the React19/Next client bundle.
-function svgUri(inner: string, filled = false): string {
-  const attrs = filled
-    ? 'fill="#fff" stroke="none"'
-    : 'fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"';
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" ${attrs}>${inner}</svg>`;
-  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
-}
-
-const KIND_ICON: Record<Kind, string> = {
-  company: svgUri(
-    '<path d="M10 12h4"/><path d="M10 8h4"/><path d="M14 21v-3a2 2 0 0 0-4 0v3"/><path d="M6 10H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-2"/><path d="M6 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16"/>',
-  ),
-  root_domain: svgUri(
-    '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
-  ),
-  subdomain: svgUri(
-    '<path d="m10.586 5.414-5.172 5.172"/><path d="m18.586 13.414-5.172 5.172"/><path d="M6 12h12"/><circle cx="12" cy="20" r="2"/><circle cx="12" cy="4" r="2"/><circle cx="20" cy="12" r="2"/><circle cx="4" cy="12" r="2"/>',
-  ),
-  ip: svgUri(
-    '<rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/>',
-  ),
-  service: svgUri(
-    '<path d="M16.247 7.761a6 6 0 0 1 0 8.478"/><path d="M19.075 4.933a10 10 0 0 1 0 14.134"/><path d="M4.925 19.067a10 10 0 0 1 0-14.134"/><path d="M7.753 16.239a6 6 0 0 1 0-8.478"/><circle cx="12" cy="12" r="2"/>',
-  ),
-  app: svgUri(
-    '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M10 4v4"/><path d="M2 8h20"/><path d="M6 4v4"/>',
-  ),
-  endpoint: svgUri(
-    '<path d="M9 17H7A5 5 0 0 1 7 7h2"/><path d="M15 7h2a5 5 0 1 1 0 10h-2"/><line x1="8" x2="16" y1="12" y2="12"/>',
-  ),
-};
-
-const FOLD_ICON = svgUri(
-  '<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>',
-  true,
-);
+const FOLD_HEX = "#94a3b8";
 
 // ---------------------------------------------------------------------------
 // Folding: full graph → currently-visible node/edge set (top-down cascading fold).
@@ -122,129 +106,204 @@ function computeVisible(
       visible.add(n.key);
     }
   }
+  while (queue.length) {
+    const key = queue.shift() as string;
+    const node = byKey.get(key);
+    if (!node) continue;
+    renderNodes.push({ fold: false, key, kind: node.kind, node });
 
-  for (let qi = 0; qi < queue.length; qi++) {
-    const parent = queue[qi];
-    const kids = childrenOf.get(parent) ?? [];
-    if (kids.length === 0) continue;
-    const groups = new Map<Kind, CoverageGraphNode[]>();
-    for (const ck of kids) {
-      const cn = byKey.get(ck);
-      if (!cn) continue;
-      const g = groups.get(cn.kind);
-      if (g) g.push(cn);
-      else groups.set(cn.kind, [cn]);
+    const kids = (childrenOf.get(key) ?? [])
+      .map((k) => byKey.get(k))
+      .filter((n): n is CoverageGraphNode => !!n && !visible.has(n.key));
+    kids.sort(sortChildren);
+    const limit = expanded.get(key) ?? FOLD_LIMIT;
+    const shown = kids.slice(0, limit);
+    const hidden = kids.slice(limit);
+    for (const kid of shown) {
+      visible.add(kid.key);
+      queue.push(kid.key);
     }
-    for (const [kind, arr] of groups) {
-      arr.sort(sortChildren);
-      const groupId = `${parent}::${kind}`;
-      const shown = expanded.get(groupId) ?? FOLD_LIMIT;
-      const visibleChildren = arr.slice(0, shown);
-      const hidden = arr.slice(shown);
-      for (const c of visibleChildren) {
-        if (!visible.has(c.key)) {
-          visible.add(c.key);
-          queue.push(c.key);
-        }
-      }
-      if (hidden.length > 0) {
-        foldNodes.push({ fold: true, key: `fold:${groupId}`, groupId, parentKey: parent, kind, hidden });
-      }
+    if (hidden.length) {
+      const groupId = key + "::fold";
+      foldNodes.push({ fold: true, key: groupId, groupId, parentKey: key, kind: hidden[0].kind, hidden });
     }
   }
 
-  for (const n of nodes) {
-    if (visible.has(n.key)) renderNodes.push({ fold: false, key: n.key, kind: n.kind, node: n });
+  const renderEdges = edges.filter(
+    (e) => visible.has(e.src) && (visible.has(e.dst) || foldNodes.some((f) => f.parentKey === e.dst)),
+  );
+  return { renderNodes: [...renderNodes, ...foldNodes], renderEdges };
+}
+
+// Layered layout: children sit one column right of their parent, columns are
+// ordered by test status then label. Cycle-safe (a node keeps its first depth).
+function computePositions(
+  renderNodes: RenderNode[],
+  renderEdges: CoverageGraphEdge[],
+): Map<string, { x: number; y: number }> {
+  const keys = new Set(renderNodes.map((n) => n.key));
+  const childrenOf = new Map<string, string[]>();
+  const hasParent = new Set<string>();
+  for (const e of renderEdges) {
+    if (!keys.has(e.src) || !keys.has(e.dst)) continue;
+    hasParent.add(e.src);
+    const arr = childrenOf.get(e.dst);
+    if (arr) arr.push(e.src);
+    else childrenOf.set(e.dst, [e.src]);
   }
-  const renderEdges: CoverageGraphEdge[] = edges.filter((e) => visible.has(e.src) && visible.has(e.dst));
-  for (const f of foldNodes) {
-    renderNodes.push(f);
-    renderEdges.push({ src: f.key, dst: f.parentKey });
+  const depth = new Map<string, number>();
+  const roots = renderNodes.filter((n) => !hasParent.has(n.key)).map((n) => n.key);
+  const start = roots.length ? roots : renderNodes.slice(0, 1).map((n) => n.key);
+  for (const r of start) depth.set(r, 0);
+  const queue = [...start];
+  while (queue.length) {
+    const key = queue.shift() as string;
+    const d = depth.get(key) ?? 0;
+    for (const child of childrenOf.get(key) ?? []) {
+      if (depth.has(child)) continue;
+      depth.set(child, d + 1);
+      queue.push(child);
+    }
   }
-  return { renderNodes, renderEdges };
+  for (const n of renderNodes) if (!depth.has(n.key)) depth.set(n.key, 0);
+
+  const byDepth = new Map<number, RenderNode[]>();
+  for (const n of renderNodes) {
+    const d = depth.get(n.key) ?? 0;
+    const arr = byDepth.get(d);
+    if (arr) arr.push(n);
+    else byDepth.set(d, [n]);
+  }
+  const maxCount = Math.max(1, ...[...byDepth.values()].map((v) => v.length));
+  const midline = ((maxCount - 1) * ROW_H) / 2;
+  const pos = new Map<string, { x: number; y: number }>();
+  for (const [d, list] of byDepth) {
+    list.sort((a, b) => {
+      const at = a.fold ? 0 : a.node.tested ? 1 : 0;
+      const bt = b.fold ? 0 : b.node.tested ? 1 : 0;
+      if (at !== bt) return bt - at;
+      const al = a.fold ? "\uffff" : a.node.label || "";
+      const bl = b.fold ? "\uffff" : b.node.label || "";
+      return al.localeCompare(bl);
+    });
+    const startY = midline - ((list.length - 1) * ROW_H) / 2;
+    list.forEach((n, i) => {
+      pos.set(n.key, { x: d * COL_W, y: startY + i * ROW_H });
+    });
+  }
+  return pos;
 }
 
 // ---------------------------------------------------------------------------
-// G6 data mapping. Custom fields go at the node top level (G6 v5 official force example convention: style/layout callbacks read d.<field> directly).
+// Node card: same visual language as the exploration graph (icon chip, label,
+// status footer). Fold nodes are a dashed "N more" card.
 // ---------------------------------------------------------------------------
-type G6NodeDatum = {
-  id: string;
-  kind: Kind;
-  fold: boolean;
-  tested: boolean;
-  inScope: boolean;
-  lbl: string;
-  size: number;
-};
+type CovNodeData = { rn: RenderNode };
+type CovRFNode = RFNode<CovNodeData, "coverage">;
 
-function trunc(s: string, n = 26): string {
-  return s.length > n ? `${s.slice(0, n - 1)}…` : s;
+function trunc(s: string, n = 34): string {
+  return s.length > n ? s.slice(0, n - 1) + "\u2026" : s;
 }
 
-// Node text in the graph: services omit the full URL and show only port·title·status code; endpoints show only the path.
-// Other kinds reuse the backend-provided label.
-function graphLabel(n: CoverageGraphNode): string {
-  if (n.kind === "service") {
-    const parts: string[] = [];
-    if (n.port) parts.push(`:${n.port}`);
-    if (n.page_title) parts.push(n.page_title);
-    if (n.status_code) parts.push(String(n.status_code));
-    if (parts.length > 0) return parts.join(" · ");
-    if (n.domain) return n.domain;
-    if (n.ip) return n.ip;
-    return n.label;
+function CoverageNode({ data, selected }: NodeProps<CovRFNode>) {
+  const rn = data.rn;
+  const meta = kindMeta[rn.kind] ?? kindMeta.service;
+  const Icon = meta.icon;
+
+  if (rn.fold) {
+    return (
+      <div
+        className={cn(
+          "flex w-[220px] cursor-pointer items-center gap-2 rounded-2xl border-2 border-dashed border-neutral-300 bg-white/70 px-3 py-2.5 shadow-sm transition-colors hover:bg-white dark:border-neutral-700 dark:bg-neutral-900/70 dark:hover:bg-neutral-900",
+          selected && "border-blue-500",
+        )}
+      >
+        <Handle
+          type="target"
+          position={Position.Left}
+          className="!size-2 !border-2 !border-neutral-300 !bg-white opacity-0"
+        />
+        <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-neutral-400 text-white dark:bg-neutral-600">
+          <span className="text-[13px] leading-none font-bold tracking-tighter">...</span>
+        </span>
+        <span className="min-w-0 flex-1 truncate text-[12px] text-neutral-500 dark:text-neutral-400">
+          {t("{count} more {kind}", { count: rn.hidden.length, kind: kindMeta[rn.kind].label })}
+        </span>
+      </div>
+    );
   }
-  if (n.kind === "endpoint" && n.url) {
-    try {
-      return new URL(n.url).pathname || "/";
-    } catch {
-      /* invalid URL: fall back to the full label */
-    }
-  }
-  return n.label;
+
+  const node = rn.node;
+  const inScope = node.in_scope;
+  const tested = node.tested;
+  return (
+    <div
+      className={cn(
+        "w-[220px] cursor-pointer rounded-2xl border-2 transition-colors",
+        selected ? "border-blue-500" : tested ? "border-emerald-400/70" : "border-transparent",
+      )}
+    >
+      <div className="group relative rounded-[14px] border border-black/[0.06] bg-white shadow-sm transition-shadow hover:shadow-lg dark:border-white/10 dark:bg-neutral-900">
+        <Handle
+          type="target"
+          position={Position.Left}
+          className="!size-2 !border-2 !border-neutral-300 !bg-white opacity-0 transition-opacity group-hover:opacity-100 dark:!border-neutral-600 dark:!bg-neutral-800"
+        />
+        <div className="flex items-center gap-2 px-3 pt-2.5 pb-1">
+          <span
+            className={cn(
+              "flex size-6 shrink-0 items-center justify-center rounded-lg shadow-sm",
+              inScope ? meta.iconBg : "bg-neutral-300 dark:bg-neutral-700",
+            )}
+          >
+            <Icon className="size-3.5 text-white" />
+          </span>
+          <span className="grow truncate text-[12px] font-semibold text-neutral-700 dark:text-neutral-100">
+            {meta.label}
+          </span>
+          {!inScope && (
+            <Badge variant="outline" className="shrink-0 px-1.5 py-0 text-[10px] text-neutral-500">
+              {t("Out of scope")}
+            </Badge>
+          )}
+        </div>
+        <div
+          className="truncate px-3 pb-1.5 font-mono text-[12px] text-neutral-600 dark:text-neutral-300"
+          title={node.label}
+        >
+          {trunc(node.label || meta.label)}
+        </div>
+        <div className="flex items-center justify-between gap-2 px-3 pb-2">
+          {inScope ? (
+            <span
+              className={cn(
+                "inline-flex items-center gap-1 text-[10px] font-medium",
+                tested ? "text-emerald-600 dark:text-emerald-400" : "text-neutral-400 dark:text-neutral-500",
+              )}
+            >
+              <span className={cn("size-1.5 rounded-full", tested ? "bg-emerald-500" : "bg-neutral-400")} />
+              {tested ? t("Tested") : t("Untested")}
+            </span>
+          ) : (
+            <span className="text-[10px] text-neutral-400 dark:text-neutral-500">{t("Connecting node")}</span>
+          )}
+          {node.asset_id ? (
+            <span className="shrink-0 font-mono text-[10px] text-neutral-400 dark:text-neutral-500">
+              {"#" + node.asset_id}
+            </span>
+          ) : null}
+        </div>
+        <Handle
+          type="source"
+          position={Position.Right}
+          className="!size-2 !border-2 !border-neutral-300 !bg-white opacity-0 transition-opacity group-hover:opacity-100 dark:!border-neutral-600 dark:!bg-neutral-800"
+        />
+      </div>
+    </div>
+  );
 }
 
-function toG6Nodes(renderNodes: RenderNode[]): G6NodeDatum[] {
-  return renderNodes.map((rn) => {
-    if (rn.fold) {
-      return {
-        id: rn.key,
-        kind: rn.kind,
-        fold: true,
-        tested: false,
-        inScope: false,
-        lbl: t("{count} more {kind}", { count: rn.hidden.length, kind: kindMeta[rn.kind].label }),
-        size: 24,
-      };
-    }
-    return {
-      id: rn.key,
-      kind: rn.kind,
-      fold: false,
-      tested: rn.node.tested,
-      inScope: rn.node.in_scope,
-      lbl: trunc(graphLabel(rn.node) || kindMeta[rn.kind].label),
-      size: kindMeta[rn.kind].size,
-    };
-  });
-}
-
-// G6's types put custom fields under data, but the official force examples (and the runtime) read d.<field> at the top level.
-// Callback parameters use unknown to satisfy the G6 signature; nd() casts back to our top-level shape internally.
-const nd = (d: unknown) => d as G6NodeDatum;
-
-// Tested = solid highlight; in scope but untested = gray; out of scope / folded = lighter gray + dashed stroke.
-function nodeFill(d: G6NodeDatum): string {
-  if (d.fold) return "#f1f5f9";
-  if (!d.inScope) return "#e2e8f0";
-  if (d.tested) return kindMeta[d.kind].hex;
-  return "#94a3b8";
-}
-function nodeStroke(d: G6NodeDatum): string {
-  if (d.fold || !d.inScope) return "#94a3b8";
-  if (d.tested) return "#0f766e";
-  return "#64748b";
-}
+const nodeTypes = { coverage: CoverageNode };
 
 // ---------------------------------------------------------------------------
 // Drawers: asset nodes show details; fold nodes show the hidden list + "Show more".
@@ -269,16 +328,16 @@ function RefList({ title, items }: { title: string; items: CoverageAssetRef[] })
       <div className="flex flex-col gap-1">
         {items.map((r) => (
           <div
-            key={`${r.kind}-${r.id}`}
-            className="flex flex-wrap items-start gap-2 rounded-md bg-muted/50 px-2 py-1.5 text-xs"
+            key={r.kind + "-" + r.id}
+            className="bg-muted/50 flex flex-wrap items-start gap-2 rounded-md px-2 py-1.5 text-xs"
           >
-            <span className="shrink-0 font-mono text-muted-foreground">#{r.id}</span>
+            <span className="text-muted-foreground shrink-0 font-mono">{"#" + r.id}</span>
             {r.state && (
-              <span className="shrink-0 text-muted-foreground">
+              <span className="text-muted-foreground shrink-0">
                 {statusMeta(r.kind === "intent" ? "intent" : "node", r.state).label}
               </span>
             )}
-            <span className="min-w-32 flex-1 break-words text-foreground">{r.summary || "—"}</span>
+            <span className="text-foreground min-w-32 flex-1 break-words">{r.summary || "-"}</span>
             {r.inherited && r.source_task_id && (
               <Badge variant="outline" className="shrink-0">
                 {t("Source #{id} · read-only", { id: r.source_task_id })}
@@ -462,14 +521,8 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
   const { data, expanded, loading } = state;
   const { asset: selectedAsset, foldId: selectedFoldId } = state.selection;
 
-  const containerRef = React.useRef<HTMLDivElement>(null);
-  const graphRef = React.useRef<G6Graph | null>(null);
-  // The click handler needs the latest key→RenderNode map (G6 event callbacks read it via ref).
-  const renderMapRef = React.useRef<Map<string, RenderNode>>(new Map());
-  const gDataRef = React.useRef<{ nodes: G6NodeDatum[]; edges: { source: string; target: string }[] }>({
-    nodes: [],
-    edges: [],
-  });
+  const [rfNodes, setRfNodes, onNodesChange] = useNodesState<CovRFNode>([]);
+  const [rfEdges, setRfEdges, onEdgesChange] = useEdgesState<RFEdge>([]);
 
   const fetchGraph = React.useCallback(() => {
     dispatch({ type: "fetchStarted" });
@@ -499,199 +552,167 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
     [data, expanded],
   );
 
-  // Structure signature: rebuild the graph and re-run layout only when the visible node/edge set changes, to avoid needless jitter.
+  // Rebuild the canvas and re-layout only when the visible node/edge set changes
+  // (a poll that returns the same structure must not move the view).
   const sig = React.useMemo(
     () =>
-      `${renderNodes
-        .map((n) => `${n.key}:${n.fold ? "f" : n.node.tested ? "t" : "u"}`)
+      renderNodes
+        .map((n) => n.key + ":" + (n.fold ? "f" : n.node.tested ? "t" : "u"))
         .sort()
-        .join(",")}|${renderEdges.length}`,
+        .join(",") +
+      "|" +
+      renderEdges.length,
     [renderNodes, renderEdges],
   );
 
-  // Maintain gDataRef + renderMapRef (read by events and graph data application).
-  gDataRef.current = {
-    nodes: toG6Nodes(renderNodes),
-    edges: renderEdges.map((e) => ({ source: e.src, target: e.dst })),
-  };
-  const rmap = new Map<string, RenderNode>();
-  for (const rn of renderNodes) rmap.set(rn.key, rn);
-  renderMapRef.current = rmap;
+  const foldByKey = React.useMemo(
+    () => new Map(renderNodes.filter((n): n is FoldNode => n.fold).map((n) => [n.key, n])),
+    [renderNodes],
+  );
 
-  const applyData = React.useCallback(() => {
-    const graph = graphRef.current;
-    if (!graph || graph.destroyed) return;
-    graph.setData(gDataRef.current);
-    // render() runs the d3-force layout asynchronously; if the component unmounts/destroys before
-    // the layout lands, g6 throws accessing transform on the cleared context (see runtime/layout transformDataAfterLayout). This is a pure
-    // teardown race — swallow it, functionality is unaffected; real render errors (graph not destroyed) are still logged.
-    void graph.render().catch((err) => {
-      if (!graph.destroyed) console.error("[coverage-graph] render:", err);
-    });
-  }, []);
-
-  // Build the graph (once). Dynamic import avoids the window dependency during SSR/static export.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: sig is the structural signature; renderNodes/renderEdges are read through it deliberately.
   React.useEffect(() => {
-    let destroyed = false;
-    let graph: G6Graph | null = null;
-    void (async () => {
-      const { Graph } = await import("@antv/g6");
-      if (destroyed || !containerRef.current) return;
-      graph = new Graph({
-        container: containerRef.current,
-        autoResize: true,
-        autoFit: "view",
-        background: "#f0f2f7",
-        node: {
-          style: {
-            size: (d: unknown) => nd(d).size,
-            fill: (d: unknown) => nodeFill(nd(d)),
-            stroke: (d: unknown) => nodeStroke(nd(d)),
-            lineWidth: (d: unknown) => (nd(d).fold || !nd(d).inScope ? 1 : 1.5),
-            lineDash: (d: unknown) => (nd(d).fold || !nd(d).inScope ? [3, 3] : [0]),
-            iconSrc: (d: unknown) => (nd(d).fold ? FOLD_ICON : KIND_ICON[nd(d).kind]),
-            iconWidth: (d: unknown) => Math.max(12, nd(d).size * 0.55),
-            iconHeight: (d: unknown) => Math.max(12, nd(d).size * 0.55),
-            labelText: (d: unknown) => nd(d).lbl,
-            labelFontSize: 10,
-            labelPlacement: "bottom",
-            labelFill: "#475569",
-            labelBackground: true,
-            labelBackgroundFill: "rgba(255,255,255,0.75)",
-            labelBackgroundRadius: 3,
-            labelPadding: [1, 3],
-          },
-        },
-        edge: {
-          style: { stroke: "#cbd5e1", lineWidth: 1, endArrow: false },
-        },
-        layout: {
-          type: "d3-force",
-          collide: { radius: (d: unknown) => (nd(d).size ? nd(d).size : 20) + 8 },
-          link: {
-            distance: (edge: unknown) => {
-              // Top levels (company/root domain) sit farther from child nodes, leaves closer. edge.source may be an id or an already-resolved node.
-              const s = (edge as { source: string | { id?: string } }).source;
-              const srcId = typeof s === "string" ? s : (s?.id ?? "");
-              const src = renderMapRef.current.get(srcId);
-              const k = src && !src.fold ? src.kind : "endpoint";
-              return k === "company" || k === "root_domain" ? 120 : 60;
-            },
-          },
-          manyBody: {
-            strength: (d: unknown) => (nd(d).kind === "endpoint" || nd(d).fold ? -60 : -200),
-          },
-        },
-        behaviors: ["drag-element-force", "drag-canvas", "zoom-canvas"],
-      });
-      graph.on("node:click", (evt: unknown) => {
-        const id = (evt as { target?: { id?: string } }).target?.id;
-        if (!id) return;
-        const rn = renderMapRef.current.get(id);
-        if (!rn) return;
-        if (rn.fold) dispatch({ type: "foldSelected", foldId: rn.key });
-        else dispatch({ type: "assetSelected", asset: rn.node });
-      });
-      graphRef.current = graph;
-      applyData();
-    })();
-    return () => {
-      destroyed = true;
-      // Stop the layout before destroying: shrink the race window between "layout in flight" and "context cleared".
-      try {
-        graph?.stopLayout();
-      } catch {
-        /* the graph may not be built yet or may have no layout context */
-      }
-      graph?.destroy();
-      graphRef.current = null;
-    };
-  }, [applyData]);
-
-  // Visible set changed → re-feed data + layout. sig is only a re-layout trigger (applyData reads gDataRef).
-  // biome-ignore lint/correctness/useExhaustiveDependencies: sig is a deliberate re-layout trigger dependency
-  React.useEffect(() => {
-    applyData();
-  }, [sig, applyData]);
+    const positions = computePositions(renderNodes, renderEdges);
+    const byKey = new Map(renderNodes.map((n) => [n.key, n]));
+    setRfNodes(
+      renderNodes.map((rn) => ({
+        id: rn.key,
+        type: "coverage" as const,
+        position: positions.get(rn.key) ?? { x: 0, y: 0 },
+        data: { rn },
+        sourcePosition: Position.Right,
+        targetPosition: Position.Left,
+      })),
+    );
+    setRfEdges(
+      renderEdges.map((e, i) => {
+        const dst = byKey.get(e.dst);
+        const color = dst && !dst.fold ? (kindMeta[dst.kind]?.hex ?? FOLD_HEX) : FOLD_HEX;
+        return {
+          id: "e" + i + "-" + e.src + "-" + e.dst,
+          source: e.src,
+          target: e.dst,
+          type: "default",
+          style: { stroke: color, strokeWidth: 1.6, strokeOpacity: 0.55 },
+          markerEnd: { type: MarkerType.ArrowClosed, color, width: 12, height: 12 },
+        } satisfies RFEdge;
+      }),
+    );
+    // The structure signature is the only input that should move nodes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sig, setRfNodes, setRfEdges]);
 
   const showMore = React.useCallback((groupId: string) => {
     dispatch({ type: "foldExpanded", groupId, defaultShown: FOLD_LIMIT, step: FOLD_STEP });
   }, []);
 
-  const selectedFold =
-    selectedFoldId != null
-      ? ((renderNodes.find((n) => n.fold && n.key === selectedFoldId) as FoldNode | undefined) ?? null)
-      : null;
-  React.useEffect(() => {
-    if (selectedFoldId != null && !selectedFold) dispatch({ type: "foldSelected", foldId: null });
-  }, [selectedFoldId, selectedFold]);
+  const selectedFold = selectedFoldId ? (foldByKey.get(selectedFoldId) ?? null) : null;
 
   const total = data?.nodes.length ?? 0;
-  const tested = data?.nodes.filter((n) => n.in_scope && n.tested).length ?? 0;
-  const inScope = data?.nodes.filter((n) => n.in_scope).length ?? 0;
+  const tested = React.useMemo(() => (data ? data.nodes.filter((n) => n.in_scope && n.tested).length : 0), [data]);
+  const emptyHint = t("No in-scope assets yet (anchor the task scope first)");
 
   return (
-    <div className="relative h-full w-full">
-      <div ref={containerRef} className="h-full w-full" />
-
-      {/* Legend + stats + refresh (overlay) */}
-      <div className="bg-card/95 pointer-events-auto absolute top-3 left-3 flex max-w-[340px] flex-col gap-2.5 rounded-lg border p-3 text-xs shadow-sm backdrop-blur">
-        <div className="flex items-center justify-between gap-3">
-          {total > 0 ? (
-            <span className="text-muted-foreground">
-              {t("In scope")} <span className="text-foreground font-semibold tabular-nums">{inScope}</span>
+    <div className="relative flex h-full w-full flex-col">
+      <div className="border-border/60 bg-card/60 flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 text-xs">
+        <span className="text-muted-foreground">
+          {data ? (
+            <>
+              <span className="text-foreground font-semibold tabular-nums">{total}</span> {t("nodes")}
               {coverageEnabled && (
                 <>
-                  {" "}
-                  · {t("Tested")}{" "}
-                  <span className="font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">{tested}</span>
+                  {" - "}
+                  {t("Tested")}{" "}
+                  <span className="font-semibold text-emerald-600 tabular-nums dark:text-emerald-400">{tested}</span>
                 </>
               )}
-            </span>
-          ) : (
-            <span className="text-muted-foreground">
-              {loading ? t("Loading…") : t("No in-scope assets yet (anchor the task scope first)")}
-            </span>
-          )}
-          <Button variant="ghost" size="icon" className="size-6" onClick={fetchGraph} title={t("Refresh")}>
-            <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
-          </Button>
-        </div>
-        <div className="flex flex-wrap gap-x-3 gap-y-1.5">
-          {(Object.keys(kindMeta) as Kind[]).map((k) => {
-            const m = kindMeta[k];
-            const Icon = m.icon;
-            return (
-              <span key={k} className="text-foreground inline-flex items-center gap-1.5">
-                <span className={cn("flex size-4 items-center justify-center rounded", m.iconBg)}>
-                  <Icon className="size-2.5 text-white" />
-                </span>
-                {m.label}
-              </span>
-            );
-          })}
-        </div>
-        <div className="border-border/60 text-muted-foreground flex flex-wrap gap-x-3 gap-y-1.5 border-t pt-2">
-          {coverageEnabled && (
-            <>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="size-3 rounded-full bg-emerald-500" /> {t("Tested (highlighted)")}
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="size-3 rounded-full bg-neutral-400" /> {t("Untested")}
-              </span>
             </>
+          ) : (
+            <span>{loading ? t("Loading...") : emptyHint}</span>
           )}
-          <span className="inline-flex items-center gap-1.5">
-            <span className="size-3 rounded-full border border-dashed border-neutral-400 bg-neutral-200" />{" "}
-            {t("Out of scope")}
-          </span>
-        </div>
-        <p className="text-muted-foreground/80 border-border/60 border-t pt-2 leading-relaxed">
-          {t(
-            'Force-directed layout; drag nodes and scroll to zoom. The gray "⋯" is a fold node — click it to expand more.',
-          )}
-        </p>
+        </span>
+        <Button variant="ghost" size="icon" className="size-6" onClick={fetchGraph} title={t("Refresh")}>
+          <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
+        </Button>
+      </div>
+
+      <div className="min-h-0 flex-1">
+        <ReactFlow
+          nodes={rfNodes}
+          edges={rfEdges}
+          onNodesChange={onNodesChange}
+          onEdgesChange={onEdgesChange}
+          onNodeClick={(_, node) => {
+            const rn = node.data.rn;
+            if (rn.fold) dispatch({ type: "foldSelected", foldId: rn.key });
+            else dispatch({ type: "assetSelected", asset: rn.node });
+          }}
+          nodeTypes={nodeTypes}
+          fitView
+          fitViewOptions={{ padding: 0.2 }}
+          proOptions={{ hideAttribution: true }}
+          onlyRenderVisibleElements
+          minZoom={0.1}
+          className="!bg-[#f0f2f7] dark:!bg-neutral-950"
+        >
+          <Background
+            variant={BackgroundVariant.Dots}
+            gap={16}
+            size={1}
+            className="text-neutral-400/50 dark:text-neutral-700/60"
+          />
+          <Controls
+            showInteractive={false}
+            className="!rounded-lg !border !shadow-sm [&>button]:!border-border [&>button]:!bg-card [&>button:hover]:!bg-accent [&_svg]:!fill-foreground"
+          />
+          <MiniMap
+            pannable
+            zoomable
+            className="!bg-card !rounded-lg !border !shadow-sm"
+            maskColor="rgb(148 163 184 / 0.18)"
+            nodeColor={(node) => {
+              const rn = (node.data as CovNodeData | undefined)?.rn;
+              return rn && !rn.fold ? (kindMeta[rn.kind]?.hex ?? FOLD_HEX) : FOLD_HEX;
+            }}
+            nodeStrokeWidth={0}
+            nodeBorderRadius={4}
+          />
+          <Panel position="top-left">
+            <div className="bg-card/95 flex flex-col gap-2 rounded-lg border p-3 text-xs shadow-sm backdrop-blur">
+              {renderNodes.length === 0 && <span className="text-muted-foreground">{emptyHint}</span>}
+              <div className="flex flex-wrap gap-x-3 gap-y-1.5">
+                {(Object.keys(kindMeta) as Kind[]).map((k) => {
+                  const m = kindMeta[k];
+                  const Icon = m.icon;
+                  return (
+                    <span key={k} className="text-foreground inline-flex items-center gap-1.5">
+                      <span className={cn("flex size-4 items-center justify-center rounded", m.iconBg)}>
+                        <Icon className="size-2.5 text-white" />
+                      </span>
+                      {m.label}
+                    </span>
+                  );
+                })}
+              </div>
+              <div className="border-border/60 text-muted-foreground flex flex-wrap gap-x-3 gap-y-1.5 border-t pt-2">
+                {coverageEnabled && (
+                  <>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="size-3 rounded-full bg-emerald-500" /> {t("Tested (highlighted)")}
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="size-3 rounded-full bg-neutral-400" /> {t("Untested")}
+                    </span>
+                  </>
+                )}
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="size-3 rounded-full border border-dashed border-neutral-400 bg-neutral-200" />{" "}
+                  {t("Out of scope")}
+                </span>
+              </div>
+            </div>
+          </Panel>
+        </ReactFlow>
       </div>
 
       <AssetSheet
@@ -714,7 +735,9 @@ export function CoverageGraphTab({ taskId, coverageEnabled = true }: { taskId: s
     <Card>
       <CardContent className="p-0">
         <div className="h-[72vh] w-full overflow-hidden rounded-xl">
-          <GraphInner taskId={taskId} coverageEnabled={coverageEnabled} />
+          <ReactFlowProvider>
+            <GraphInner taskId={taskId} coverageEnabled={coverageEnabled} />
+          </ReactFlowProvider>
         </div>
       </CardContent>
     </Card>

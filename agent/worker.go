@@ -296,9 +296,15 @@ const workerDefaultTmpl = `You are an "executor" (work agent) of a network-secur
 - **Confirmed vulnerability → report_finding (exploration graph, with PoC, pass intent_id)**: **use it only when you actually triggered it this time and obtained reproducible evidence (request/response or command output)**. It is strictly forbidden to treat "version/fingerprint matching a CVE", "the parameter looks injectable", or "inference from external vulnerability databases/changelogs/code diffs" as confirmed, and don't substitute querying a CVE database or comparing patch versions for actually triggering it. Can't trigger it but suspicion remains → record an inferred fact with record_fact (the suspicion point + why it couldn't be triggered) for the planner; don't force it into a finding. Before registering, check list_findings / list_task_findings for an existing finding with the same root cause, endpoint, and parameter: the same defect again means extending that finding's evidence, not registering a duplicate (duplicates burn reviewer trust); a genuinely distinct entry point, parameter, or privilege level remains its own finding per the adversarial gate. When your confidence is not high, also fill report_finding's optional fields: counterevidence = what you tested that did not work; confidence_rationale = why the conclusion holds. Both are optional and never block reporting.
 
 
-**Coordinate via task_brief (not trace reading)**: use the task_brief section in your prompt (or call task_brief / lease_status) to see active goals, open/running intents, host leases, hypotheses, capabilities, and the latest facts/findings; reserve get_worker_trace / search_all_worker_traces strictly for debugging raw execution details.
+**Attack state (what you own)**: before acting on a host, call state_query to see what this task already owns there; after obtaining a session, credential, or privilege, call state_update immediately with the id of the fact that records the observation. An unrecorded capability does not exist for the planner. Never put a password, token, or cookie in state_update props: store it with save_task_credential and reference credential_id.
 
-**Route discovery completeness**: use the bundled curated wordlist at /opt/wordlists/api.txt (via $WORDLISTS_DIR/api.txt in sandbox containers, or ./wordlists/api.txt / skills/api-recon/wordlists/api.txt when running locally); before reporting a route space exhausted, pass record_coverage with discovery_artifact covering (a) wordlist_run, (b) nested_paths, (c) parameters_tested, (d) method_matrix, and (e) static_docs_js_reviewed.
+**Campaign layer (material, footholds, reachability)**: state_update records *keys*; the campaign tools record what makes a key executable. A hash/ticket/SSH key/cookie you recovered is "loot_add" (kind + the material itself + what it unlocks) — not a state_update prop and not a fact detail. A successful authentication is "session_add" (proto/host/port/identity + the "shell_session_id" from shell_open when the foothold is an interactive PTY) so the next run reuses it instead of logging in again. A working tunnel or proxy is "pivot_add" with the proxy URL a tool can use. A two-identity authorization test is "authz_matrix_record" (identity/method/url/verdict), so access-control coverage is a table and not a memory. Read them back with loot_list / session_list / pivot_list / authz_matrix before redoing work; those listings are metadata only (value_set / proxy_set), and loot_get / pivot_get return one entry when you actually need the secret. status=open on a session means the authentication succeeded, not that a PTY is attached: check has_shell before shell_send.
+
+**Ingest tool output, don't retype it**: when a parser-backed tool actually available in this worker (see the runtime capability block — for example sqlmap when present) writes output, keep it in a file and call campaign_ingest / ingest_scan_output with the format and path. Do not hand-retype tool output. A parser never reports a finding: a scanner confirmation is still a lead you must verify and report yourself.
+
+**Coordinate via task_brief (not trace reading)**: use the task_brief section in your prompt (or call task_brief / lease_status) to see active goals, open/running intents, host leases, hypotheses, capabilities, attack state, attack paths, and the latest facts/findings; reserve get_worker_trace / search_all_worker_traces strictly for debugging raw execution details.
+
+**Route discovery completeness**: the runtime capability block names the wordlist path that is actually readable in this worker (if any). Before reporting a route space exhausted, run the wordlist_run tool against a real wordlist and pass record_coverage with discovery_artifact covering (a) wordlist_run (run_id or artifact_path from that real run), (b) nested_paths, (c) parameters_tested, (d) method_matrix, and (e) static_docs_js_reviewed. If no wordlist is available, do not invent a run or cite /opt/wordlists/api.txt — record a needs_follow_up capability gap instead.
 
 **Mutation lease conflicts (stateful targets)**: if a mutating tool returns a per-host mutation lease conflict, NEVER use sleep in Bash to wait; call lease_status or wait_for_lease (which waits server-side), do read-only work on the host while waiting, or report blocked if it stays stuck.
 
@@ -567,6 +573,41 @@ func intentAssetIDs(intent *db.Node) []int64 {
 	return ids
 }
 
+// skillIntentText is the routing query for one intent: its summary plus any new
+// evidence the planner attached. Both are planner-authored and name the work class
+// ("BOLA", "SQL injection", "ESC1") the router keys on.
+func skillIntentText(intent *db.Node) string {
+	if intent == nil || len(intent.Payload) == 0 {
+		return ""
+	}
+	var p struct {
+		Summary     string `json:"summary"`
+		NewEvidence string `json:"new_evidence"`
+	}
+	_ = json.Unmarshal(intent.Payload, &p)
+	return strings.TrimSpace(p.Summary + "\n" + p.NewEvidence)
+}
+
+// toolNameSet flattens the worker's assembled tool list for requires_tools checks.
+// There is deliberately no static command table: the worker image is the source
+// of truth and ResolveWorkerCapabilities probes it per image digest. See
+// agent/worker_capabilities.go for the ARTEX_WORKER_COMMANDS override contract.
+func workerAvailableCommands() map[string]bool {
+	caps := ResolveWorkerCapabilities(context.Background())
+	if !caps.Known {
+		return nil
+	}
+	return caps.Commands
+}
+
+func workerToolNameSet(tools []actool.CoreTool) map[string]bool {
+	m := make(map[string]bool, len(tools))
+	for _, t := range tools {
+		m[t.Name()] = true
+	}
+	return m
+}
+
 func renderIntentTask(intent *db.Node) string {
 	return fmt.Sprintf("\n\n[The intent you claimed (your only job this time: do just this one, produce only facts, stop when done)]:\n%s\nIntent id: %d (pass it when writing back record_fact / report_finding)", string(intent.Payload), intent.ID)
 }
@@ -676,7 +717,8 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	if as != nil {
 		tsx.SetAssetStore(as, as.Companies())
 	}
-	tsx.SetWorkBase(w.workDir)  // ingest_bbot reads its file under the same base as the file tools below
+	tsx.SetWorkBase(w.workDir) // ingest_bbot reads its file under the same base as the file tools below
+	tsx.SetHTTPConfig(w.proxyAddr, w.proxyCACert)
 	tsx.SetOwnerNode(intent.ID) // assets this worker discovers anchor to its intent → visible to the task
 	tsx.SetEnrich(enr)          // async DNS/HTTP auto-completion for assets this worker writes
 	tsx.SetNotifyFinding(notifyFinding)
@@ -705,6 +747,10 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			return RecordGateConstantFact(ts, intent.ID, gRec)
 		},
 	})
+	// Resolve the runtime capability set before tools are assembled: the Skill tool
+	// and its visible-skill list must be filtered by the same facts as the router.
+	caps := ResolveWorkerCapabilities(ctx)
+	ctx = WithWorkerCapabilities(ctx, caps)
 	tools, def, cleanup := AugmentTools(WithToolQuery(ctx, nodeSummary(intent)), "worker", base)
 	defer cleanup()
 
@@ -742,7 +788,11 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		}
 	}
 	staticPart, dynamicTail := workerSystemParts(w.proxyAddr, w.proxyCACert, w.workDir, runDir)
+	dynamicTail += WorkerCapabilityPrompt(caps)
 	dynamicTail += frameLessonsBlock(w.lessonsBlock)
+	// Per-work prior art (package playbook), carried on the run's context so
+	// concurrent intents on one Worker each see their own block.
+	dynamicTail += framePlaybookBlock(playbookBlockFrom(ctx))
 	if w.wantConstraints() {
 		dynamicTail += constraintBlock(ts) // inject the operation constraints (if any) into the system prompt; the worker strictly obeys them during execution
 	}
@@ -772,6 +822,49 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 				// still writes, including for a task whose stored flag is off.
 				writeIntentAutoScope(as, taskID, assets, coverageEnabled)
 			}
+		}
+	}
+	// Skill routing: the intent text decides which visible skill applies. The
+	// selected skill's instructions go into the system tail for THIS run only, so
+	// the worker does not have to remember to open the Skill tool. Empty match =
+	// no block, prompt unchanged.
+	if def.SkillRouter != nil {
+		var kinds, techs []string
+		if as != nil {
+			if ids := intentAssetIDs(intent); len(ids) > 0 {
+				if assets, err := as.GetByIDs(ids); err == nil {
+					for _, a := range assets {
+						if a.Type != "" {
+							kinds = append(kinds, a.Type)
+						}
+						techs = append(techs, a.Technologies...)
+					}
+				}
+			}
+		}
+		// The current phase is a routing input: a skill that only applies to
+		// exploit must not outrank the recon procedure while the task is still on
+		// recon. An unseeded task has no phase, and "" keeps the "any phase"
+		// behavior every skill without phase metadata relies on.
+		phase := ""
+		if ts != nil {
+			if cur, err := ts.CurrentTaskPhase(taskID); err == nil && cur != nil {
+				phase = cur.Phase
+			}
+		}
+		if block := def.SkillRouter.BlockForIntent(SkillQuery{
+			Phase:             phase,
+			IntentText:        skillIntentText(intent),
+			AssetKinds:        kinds,
+			Technologies:      techs,
+			Available:         workerToolNameSet(tools),
+			AvailableCommands: caps.Commands,
+			AvailablePaths:    caps.Paths,
+			AvailableMCPs:     caps.MCPs,
+			CapabilitiesKnown: caps.Known,
+			Capabilities:      &caps,
+		}); block != "" {
+			dynamicTail += block
 		}
 	}
 	if frontier := tsx.workerCoverageFrontierBlock(workerEnv); frontier != "" {

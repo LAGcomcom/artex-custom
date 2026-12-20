@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -93,13 +94,17 @@ func TestRecordCoverageContractWritesDiscovery(t *testing.T) {
 	ts := NewToolSet(d.Exploration(task.ExplorationID), "worker-1")
 	ts.SetTaskID(task.ID)
 	ts.SetAssetStore(d.Assets(), d.Companies())
-	input := `{"surface":"/api","risk_area":"route_discovery","actor":"reviewer","outcome":"no_issue_found","evidence":"fixture fact 12","discovery_artifact":{"wordlist_run":{"wordlist":"routes.txt","entries_tested":50,"discovered":[]},"nested_paths":["/api/v1"],"parameters_tested":["id"],"method_matrix":["GET /api: 404"],"static_docs_js_reviewed":["app.js"]}}`
+	ts.SetWorkBase(t.TempDir())
+	srv := testWordlistTarget(t)
+	run := runWordlistArtifactForTest(t, ts, srv.URL, 60)
+	input := fmt.Sprintf(`{"surface":"/api","risk_area":"route_discovery","actor":"reviewer","outcome":"no_issue_found","evidence":"fixture fact 12","discovery_artifact":{"wordlist_run":{"wordlist":%q,"entries_tested":%d,"run_id":%q,"artifact_path":%q,"discovered":[]},"nested_paths":["/api/v1"],"parameters_tested":["id"],"method_matrix":["GET /api: 404"],"static_docs_js_reviewed":["app.js"]}}`,
+		run.Wordlist, run.EntriesTested, run.RunID, run.ArtifactPath)
 	if r := callGuardTool(t, ts.recordCoverage(), input); r.IsError {
 		t.Fatalf("complete discovery rejected: %s", r.Flatten())
 	}
 	for _, bad := range []string{
 		strings.Replace(input, `"discovered":[]`, `"discovered":0`, 1),
-		strings.Replace(input, `"entries_tested":50`, `"entries_tested":1`, 1),
+		strings.Replace(input, fmt.Sprintf(`"entries_tested":%d`, run.EntriesTested), `"entries_tested":1`, 1),
 		strings.Replace(input, `"nested_paths":["/api/v1"]`, `"nested_paths":[]`, 1),
 		strings.Replace(input, `"parameters_tested":["id"],`, ``, 1),
 		`{"surface":"` + strings.Repeat("界", 201) + `","risk_area":"idor","outcome":"needs_follow_up"}`,

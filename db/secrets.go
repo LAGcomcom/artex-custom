@@ -77,12 +77,24 @@ func (c secretColumn) valueExpr() string {
 }
 
 var (
-	colLLMKey      = secretColumn{"llm_profiles", "api_key", false, ""}
-	colLLMProxy    = secretColumn{"llm_profiles", "proxy", false, ""} // may carry user:pass
-	colLLMHeaders  = secretColumn{"llm_profiles", "custom_headers", false, ""}
-	colMCPEnv      = secretColumn{"mcp_servers", "env", true, ""}
-	colCredPass    = secretColumn{"task_credentials", "password", false, ""}
-	colNotifConfig = secretColumn{"notification_channels", "config", true, ""}
+	colLLMKey     = secretColumn{"llm_profiles", "api_key", false, ""}
+	colLLMProxy   = secretColumn{"llm_profiles", "proxy", false, ""} // may carry user:pass
+	colLLMHeaders = secretColumn{"llm_profiles", "custom_headers", false, ""}
+	colMCPEnv     = secretColumn{"mcp_servers", "env", true, ""}
+	colCredPass   = secretColumn{"task_credentials", "password", false, ""}
+	// A named HTTP identity's headers/cookies: an Authorization header or a
+	// session cookie is exactly as sensitive as a password.
+	colHTTPIdentityMaterial = secretColumn{"task_http_identities", "material", false, ""}
+	// Campaign layer: collected material (a hash, a ticket, a key, a cookie) and
+	// a pivot's proxy URL, which may carry user:pass.
+	colLootValue  = secretColumn{"task_loot", "value", false, ""}
+	colPivotProxy = secretColumn{"task_pivots", "proxy", false, ""}
+	// A protocol capture's transcript can carry a bind password or a session key.
+	colProtocolTranscript = secretColumn{"task_protocol_evidence", "transcript", false, ""}
+	// A web shell's access password and key: exactly as sensitive as a login.
+	colWebshellSecret = secretColumn{"task_webshells", "password", false, ""}
+	colWebshellKey    = secretColumn{"task_webshells", "key", false, ""}
+	colNotifConfig    = secretColumn{"notification_channels", "config", true, ""}
 	// Inbound chat bridges: the config carries the bot token.
 	colChatBridgeConfig = secretColumn{"chat_bridges", "config", true, ""}
 	colToolExec         = secretColumn{"tools", "exec", true, ""} // system=false rows: headers, proxy, body, code, command
@@ -98,12 +110,12 @@ var (
 	colHookSource      = secretColumn{"traffic_tamper_hooks", "source", false, ""}
 	colHookVerMatchers = secretColumn{"traffic_tamper_hook_versions", "matchers", true, ""}
 	colHookVerSource   = secretColumn{"traffic_tamper_hook_versions", "source", false, ""}
-	secretColumns      = append([]secretColumn{colLLMKey, colLLMProxy, colLLMHeaders, colMCPEnv, colCredPass, colNotifConfig, colChatBridgeConfig, colToolExec, colEvReqHead, colEvRespHead, colRewriteMatchers, colRewriteActions, colHookMatchers, colHookSource, colHookVerMatchers, colHookVerSource, colProxyPoolAddress}, secretSettingColumns()...)
+	secretColumns      = append([]secretColumn{colLLMKey, colLLMProxy, colLLMHeaders, colMCPEnv, colCredPass, colHTTPIdentityMaterial, colLootValue, colPivotProxy, colProtocolTranscript, colWebshellSecret, colWebshellKey, colNotifConfig, colChatBridgeConfig, colToolExec, colEvReqHead, colEvRespHead, colRewriteMatchers, colRewriteActions, colHookMatchers, colHookSource, colHookVerMatchers, colHookVerSource, colProxyPoolAddress}, secretSettingColumns()...)
 )
 
 // secretSettingKeys are the settings stored encrypted, AAD "settings.<key>".
 // Every other setting stays in clear.
-var secretSettingKeys = []string{"dnslog_config", "brave_search_api_key", "tavily_search_api_key", "keenable_search_api_key", "web_search_proxy", "global_proxy", "proxy_check_url"}
+var secretSettingKeys = []string{"dnslog_config", "brave_search_api_key", "tavily_search_api_key", "keenable_search_api_key", "web_search_proxy", "global_proxy", "proxy_check_url", "fofa_key"}
 
 func secretSettingColumns() []secretColumn {
 	out := make([]secretColumn, 0, len(secretSettingKeys))
@@ -130,9 +142,22 @@ type secretBox struct {
 	aead cipher.AEAD
 	// proxyPoolHashKey keys the proxy pool's address uniqueness hash.
 	proxyPoolHashKey []byte
+	// keyID identifies the key without carrying it: the first 16 hex characters
+	// of SHA-256(key). Archives record it so a restore under a different key
+	// fails before it writes ciphertext that can never be read back.
+	keyID string
 }
 
 var activeSecretBox atomic.Pointer[secretBox]
+
+// SecretKeyID returns the identifier of the active secret key, the first 16 hex
+// characters of SHA-256(key). It is empty until the secret box is initialized.
+func SecretKeyID() string {
+	if b := activeSecretBox.Load(); b != nil {
+		return b.keyID
+	}
+	return ""
+}
 
 // trafficTraceDomain separates the rewrite-trace fingerprint key from the
 // secret key it is derived from.
@@ -163,7 +188,15 @@ func newSecretBox(key []byte) (*secretBox, error) { // key: 32 bytes, see parseS
 		return nil, err
 	}
 	aead, err := cipher.NewGCM(block)
-	return &secretBox{aead: aead, proxyPoolHashKey: deriveSubKey(key, proxyPoolHashDomain)}, err
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(key)
+	return &secretBox{
+		aead:             aead,
+		proxyPoolHashKey: deriveSubKey(key, proxyPoolHashDomain),
+		keyID:            hex.EncodeToString(sum[:8]),
+	}, nil
 }
 
 func isEncrypted(v string) bool { return strings.HasPrefix(v, secretPrefix) }

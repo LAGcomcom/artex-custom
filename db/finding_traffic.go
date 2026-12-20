@@ -525,7 +525,12 @@ type FindingProofCheck struct {
 	Proven            bool
 	FindingID         int64
 	MatchedTrafficIDs []string
-	Reason            string
+	// MatchedEvidenceIDs are the bound protocol captures (task_protocol_evidence)
+	// whose host matches the finding's assets, with role=proof. They are the
+	// non-HTTP counterpart of MatchedTrafficIDs: an SMB/LDAP/Kerberos/DB finding
+	// has no HTTP exchange to bind, so the capture itself is the receipt.
+	MatchedEvidenceIDs []int64
+	Reason             string
 }
 
 // VerifyFindingProofForNode recomputes from current finding_traffic_bindings
@@ -584,13 +589,6 @@ ORDER BY b.position, b.id`, findingID)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
-	}
-	if len(snaps) == 0 {
-		return &FindingProofCheck{
-			Proven:    false,
-			FindingID: findingID,
-			Reason:    "finding has no bound traffic_ref",
-		}, nil
 	}
 	// Without a linked asset there is no target to match the bound traffic
 	// against, so any traffic would prove the finding. Fail closed: the finding
@@ -692,17 +690,91 @@ ORDER BY b.position, b.id`, findingID)
 			MatchedTrafficIDs: matched,
 		}, nil
 	}
+
+	// No HTTP exchange proves it. A finding whose impact was demonstrated over
+	// SMB/LDAP/Kerberos/a database has no HTTP exchange to bind at all, so the
+	// bound protocol captures are checked the same way: role=proof, and the
+	// capture's host must be one of the finding's asset hosts.
+	evidenceMatched, evidenceReason := s.matchProtocolEvidence(ctx, findingID, hostMatchesFinding)
+	if len(evidenceMatched) > 0 {
+		return &FindingProofCheck{
+			Proven:             true,
+			FindingID:          findingID,
+			MatchedEvidenceIDs: evidenceMatched,
+		}, nil
+	}
+
 	reason := "finding has no verified bound traffic_ref"
-	if hostMismatch && !missingInCapture {
+	switch {
+	case hostMismatch && !missingInCapture:
 		reason = "bound traffic host does not match any asset of the finding"
-	} else if missingInCapture {
+	case missingInCapture:
 		reason = "bound traffic_ref does not exist in this task's capture"
+	case evidenceReason != "":
+		reason = evidenceReason
+	case len(snaps) == 0:
+		reason = "finding has no bound traffic_ref and no bound protocol evidence"
 	}
 	return &FindingProofCheck{
 		Proven:    false,
 		FindingID: findingID,
 		Reason:    reason,
 	}, nil
+}
+
+// matchProtocolEvidence looks for a bound protocol capture that proves the
+// finding: a finding_protocol_bindings row with role=proof whose capture host is
+// one of the finding's asset hosts. It returns the matching capture ids, and a
+// reason when nothing matched but a capture was bound (so prove_goal can say why
+// instead of "no evidence").
+func (s *ExplorationStore) matchProtocolEvidence(
+	ctx context.Context,
+	findingID int64,
+	hostMatchesFinding func(string) bool,
+) ([]int64, string) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT e.id, COALESCE(e.host,''), b.role
+FROM finding_protocol_bindings b
+JOIN task_protocol_evidence e ON e.id = b.evidence_id
+WHERE b.finding_id = $1
+ORDER BY b.position, b.id`, findingID)
+	if err != nil {
+		return nil, ""
+	}
+	defer rows.Close()
+	var matched []int64
+	proofBound, nonProofBound, hostMismatch := 0, 0, false
+	for rows.Next() {
+		var id int64
+		var host, role string
+		if err := rows.Scan(&id, &host, &role); err != nil {
+			return matched, ""
+		}
+		if !strings.EqualFold(strings.TrimSpace(role), "proof") {
+			nonProofBound++
+			continue
+		}
+		proofBound++
+		host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+		if host == "" || !hostMatchesFinding(host) {
+			hostMismatch = true
+			continue
+		}
+		matched = append(matched, id)
+	}
+	if err := rows.Err(); err != nil {
+		return matched, ""
+	}
+	if len(matched) > 0 {
+		return matched, ""
+	}
+	switch {
+	case proofBound > 0 && hostMismatch:
+		return nil, "bound protocol evidence host does not match any asset of the finding"
+	case nonProofBound > 0:
+		return nil, "protocol evidence is bound as supporting, not proof: re-bind it with role=proof once it demonstrates the impact"
+	}
+	return nil, ""
 }
 
 func (d *DB) SetFindingReportVersionByNodeID(ctx context.Context, nodeID int64, report string, version *int64) (n int64, err error) {

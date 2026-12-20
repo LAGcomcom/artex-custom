@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -22,6 +23,9 @@ func TestDiscoveryCoverageCrossHostAndMinimumWordlist(t *testing.T) {
 	workerTS := NewToolSet(store, "worker#1")
 	workerTS.SetTaskID(task.ID)
 	workerTS.SetAssetStore(as, as.Companies())
+	workerTS.SetWorkBase(t.TempDir())
+	srv := testWordlistTarget(t)
+	run := runWordlistArtifactForTest(t, workerTS, srv.URL, 126)
 	plannerTS := NewToolSet(store, "planner")
 	plannerTS.SetTaskID(task.ID)
 	plannerTS.SetAssetStore(as, as.Companies())
@@ -46,19 +50,19 @@ func TestDiscoveryCoverageCrossHostAndMinimumWordlist(t *testing.T) {
 	}
 
 	// 2. Complete coverage on main.lab.local unlocks exhaustion on main.lab.local ONLY.
-	mainCov := json.RawMessage(`{
-		"surface": "https://main.lab.local/",
+	mainCov := json.RawMessage(fmt.Sprintf(`{
+		"surface": %q,
 		"risk_area": "route_discovery",
 		"outcome": "no_issue_found",
 		"evidence": "full 5-part discovery on main",
 		"discovery_artifact": {
-			"wordlist_run": {"wordlist": "skills/api-recon/wordlists/api.txt", "entries_tested": 126, "discovered": ["/api/v1/users"]},
+			"wordlist_run": {"wordlist": %q, "entries_tested": %d, "run_id": %q, "artifact_path": %q, "discovered": ["/api/v1/users"]},
 			"nested_paths": ["/api/v1/users/profile"],
 			"parameters_tested": ["id", "role"],
 			"method_matrix": ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
 			"static_docs_js_reviewed": ["/docs", "/static/app.js"]
 		}
-	}`)
+	}`, srv.URL, run.Wordlist, run.EntriesTested, run.RunID, run.ArtifactPath))
 	if res, err := workerTS.recordCoverage().Call(t.Context(), mainCov, nil); err != nil || res.IsError {
 		t.Fatalf("expected complete main.lab.local discovery coverage accepted, got err=%v res=%s", err, res.Flatten())
 	}
@@ -83,7 +87,7 @@ func TestDiscoveryCoverageCrossHostAndMinimumWordlist(t *testing.T) {
 	}
 
 	// Same-host exhaustion claim on main.lab.local succeeds.
-	mainHyp := json.RawMessage(`{"hypothesis":"Discover routes on https://main.lab.local/","status":"closed","close_reason":"route space exhausted on main.lab.local"}`)
+	mainHyp := json.RawMessage(fmt.Sprintf(`{"hypothesis":"Discover routes on %s","status":"closed","close_reason":"route space exhausted on main.lab.local"}`, srv.URL))
 	if res, err := plannerTS.upsertHypothesis().Call(t.Context(), mainHyp, nil); err != nil || res.IsError {
 		t.Fatalf("expected same-host main.lab.local exhaustion accepted, got err=%v res=%s", err, res.Flatten())
 	}

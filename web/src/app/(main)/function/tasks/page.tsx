@@ -129,6 +129,7 @@ import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.
 import { setVisibleInterval } from "@/lib/polling";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
 import type {
+  AssetCollection,
   Company,
   CoverageProfile,
   DeleteTaskOptions,
@@ -2730,6 +2731,69 @@ function CompanyPicker({
   );
 }
 
+function CollectionPicker({
+  collections,
+  value,
+  onValueChange,
+  portalContainer,
+}: {
+  collections: AssetCollection[];
+  value: number[];
+  onValueChange: (value: number[]) => void;
+  portalContainer?: React.RefObject<HTMLElement | null>;
+}) {
+  const byID = React.useMemo(() => new Map(collections.map((c) => [String(c.id), c])), [collections]);
+  const ids = React.useMemo(() => collections.map((c) => String(c.id)), [collections]);
+  const selectedIDs = React.useMemo(() => value.map(String), [value]);
+
+  return (
+    <Combobox
+      items={ids}
+      itemToStringValue={(id) => {
+        const c = byID.get(id);
+        return c ? `${c.name} ${c.query}` : id;
+      }}
+      multiple
+      value={selectedIDs}
+      onValueChange={(next) => onValueChange(next.map(Number).filter(Number.isFinite))}
+    >
+      <ComboboxChips>
+        <ComboboxValue>
+          {selectedIDs.map((id) => (
+            <ComboboxChip key={id}>{byID.get(id)?.name ?? `#${id}`}</ComboboxChip>
+          ))}
+        </ComboboxValue>
+        <ComboboxChipsInput id="task-collections" placeholder={t("Search an asset collection")} />
+      </ComboboxChips>
+      <ComboboxContent portalContainer={portalContainer}>
+        <ComboboxEmpty>{t("No matching collections")}</ComboboxEmpty>
+        <ComboboxList>
+          {(id) => {
+            const c = byID.get(id);
+            return (
+              <ComboboxItem key={id} value={id}>
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="min-w-0 flex-1 truncate font-medium">{c?.name ?? `#${id}`}</span>
+                    <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
+                      {t("{count} assets", { count: c?.member_count ?? 0 })}
+                    </span>
+                  </div>
+                  {c ? (
+                    <span className="truncate font-mono text-muted-foreground text-xs" title={c.query}>
+                      {c.query}
+                    </span>
+                  ) : null}
+                </div>
+              </ComboboxItem>
+            );
+          }}
+        </ComboboxList>
+      </ComboboxContent>
+    </Combobox>
+  );
+}
+
 function CategoryDropTarget({
   value,
   name,
@@ -3190,6 +3254,7 @@ function CreateTaskSheet({
     selectedTemplateID,
     sourceTaskIDs,
     companyIDs,
+    collectionIDs,
     llmProfileIDs,
     llmRotate,
     timeoutMin,
@@ -3203,7 +3268,7 @@ function CreateTaskSheet({
     turbo,
     credentials,
   } = form;
-  const { profiles, companies } = state.options;
+  const { profiles, companies, collections } = state.options;
   const { pending: creating } = state.requests.create;
   // Method 1, file upload: files are staged under drafts/<draftId>/uploads/ before the task is created, and their absolute paths are appended to the description.
   const { pending: uploading } = state.requests.upload;
@@ -3224,6 +3289,10 @@ function CreateTaskSheet({
       .companies()
       .then((next) => dispatch({ type: "companiesLoaded", companies: next }))
       .catch(() => dispatch({ type: "companiesLoaded", companies: [] }));
+    api
+      .collections()
+      .then((next) => dispatch({ type: "collectionsLoaded", collections: next }))
+      .catch(() => dispatch({ type: "collectionsLoaded", collections: [] }));
   }, []);
 
   // pickFiles uploads the chosen files into this draft's staging dir and appends their
@@ -3272,6 +3341,7 @@ function CreateTaskSheet({
         llmRotate,
         sourceTaskIds: sourceTaskIDs,
         companyIds: companyIDs,
+        collectionIds: collectionIDs,
         timeoutSeconds: timeoutSec,
         seedFirstIntent,
         planHeartbeatSeconds: heartbeatSec,
@@ -3453,6 +3523,20 @@ function CreateTaskSheet({
               <FieldDescription>
                 {t(
                   'On task creation, the selected companies\' current assets are added to "Test assets", and their domains, IPs, CIDRs, ICPs, and company keywords are provided to the agent as scope context; no intents are generated automatically and execution goals are not forced to change.',
+                )}
+              </FieldDescription>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="task-collections">{t("Linked asset collections")}</FieldLabel>
+              <CollectionPicker
+                collections={collections}
+                value={collectionIDs}
+                onValueChange={(ids) => dispatch({ type: "formFieldChanged", patch: { collectionIDs: ids } })}
+                portalContainer={sheetContentRef}
+              />
+              <FieldDescription>
+                {t(
+                  "A collection is a frozen asset set produced by an asset data source (for example a FOFA import). Its members join this task's test-asset list and coverage denominator at creation; company attribution is untouched and no intents are generated automatically. The link is coverage-only: it does not authorize access by itself, the hosts still follow the task's normal scope/egress policy.",
                 )}
               </FieldDescription>
             </Field>
@@ -3685,13 +3769,13 @@ function CreateTaskSheet({
                       })
                     }
                   >
-                    <NativeSelectOption value="auto">{t("Auto (on when the task is scoped)")}</NativeSelectOption>
+                    <NativeSelectOption value="auto">{t("Auto (backend default: off)")}</NativeSelectOption>
                     <NativeSelectOption value="on">{t("On (approve every outbound target)")}</NativeSelectOption>
                     <NativeSelectOption value="off">{t("Off (no target approvals)")}</NativeSelectOption>
                   </NativeSelect>
                   <p className="text-muted-foreground text-xs">
                     {t(
-                      'The gate checks the targets an agent call declares, and it is the only place where the "block" rules above are evaluated against network targets: with it off, those rules never stop a connection. A declared target that no approval pin covers waits about five minutes for your decision, then the call is refused — a timeout cannot approve. "Auto" leaves the backend default: on when the task links a company or carries any asset rule, off otherwise, so an allow-only list also turns it on. In sandbox mode the gate sees the call, not the worker\'s sockets, which the sandbox egress list governs; the gate also switches on the panel-hosted shared browser. Editable mid-run from the task overview.',
+                      'The gate checks the targets an agent call declares, and it is the only place where the "block" rules above are evaluated against network targets: with it off, those rules never stop a connection. A declared target that no approval pin covers waits about five minutes for your decision, then the call is refused — a timeout cannot approve. "Auto" leaves the backend default, which is now off: a task allows the targets it declares, so a run is not interrupted by a per-target approval. In sandbox mode the gate sees the call, not the worker\'s sockets, which the sandbox egress list governs; the gate also switches on the panel-hosted shared browser. Editable mid-run from the task overview.',
                     )}
                   </p>
                   {targetGateMode === "off" &&

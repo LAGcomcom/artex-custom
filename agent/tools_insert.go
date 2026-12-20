@@ -734,12 +734,35 @@ func splitLines(s string) []string {
 func (t *ToolSet) WorkerTools() []actool.CoreTool {
 	return []actool.CoreTool{
 		t.networkAccess(), t.getIntentContext(),
+		// Web attack primitives: one arbitrary request, one two-identity diff,
+		// one parameter probe. They share WebFetch's proxy/gate/capture path.
+		t.httpRequest(), t.authzDiff(), t.paramProbe(),
+		// Race and upload probes: one bounded concurrent replay and one
+		// multipart marker upload, both through the same recording path.
+		t.raceProbe(), t.uploadProbe(),
+		// WAF fingerprint: passive header/body signature match, no payloads.
+		t.wafFingerprint(),
+		// Named HTTP identities: a login once, then reference the session by name
+		// instead of re-pasting cookies into every authenticated call.
+		t.httpIdentity(), t.httpLogin(),
+		// JWT decode + configuration risks: alg=none, kid/jku/x5u, expiry and
+		// a small HS* weak-secret dictionary. No network, no token modification.
+		t.jwtInspect(),
+		// Client-side surface extraction: page/JS -> endpoints, params, source
+		// maps and secret leads, all through the recording proxy and gate.
+		t.jsSurface(),
+		// API descriptions: OpenAPI/Swagger -> operations, parameters, auth and
+		// per-operation risk candidates (a test plan, not findings).
+		t.openAPIIngest(),
 		// list_findings stays: check the task's confirmed findings before reporting, to
 		// avoid reporting the same finding twice.
 		t.listFindings(),
 		t.addFinding(), t.recordFact(),
 		// coverage ledger (coverage-only: dropped when coverage_enabled=false).
 		t.recordCoverage(),
+		// deterministic wordlist execution: real requests + a JSONL artifact the
+		// discovery gate can verify by run_id (never a self-reported count).
+		t.wordlistRun(),
 		// asset management (handlers guard nil store internally).
 		// add_company_scope is not given to workers: defining a company's asset scope is
 		// the duty of planning/main-control/Auto; a worker only executes exploration.
@@ -749,12 +772,53 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.ingestBbot(),
 		// scanner output (nmap -oX) by path, without the raw output.
 		t.ingestScanOutput(),
+		// offensive tool output (netexec / sqlmap / hashcat pot / certipy /
+		// bloodhound) by path: loot, sessions and attack-state entities written
+		// deterministically, so a recovered hash never has to be retyped by hand.
+		t.campaignIngestTool(),
+		// harvest: pull a RANGE of resources from one URL template and put the
+		// results on disk. The exploit side of the same gap data_profile fills:
+		// one 200 proves an IDOR, 98000 records is the engagement's result.
+		t.harvestRun(),
+		// authz_sweep: replay the endpoints harvest discovered under each named
+		// identity and fill the authorization matrix, instead of hand-testing three URLs.
+		t.authzSweep(),
+		// data_profile: what is INSIDE a collected data file (a sqlmap --dump CSV,
+		// a harvested jsonl, an exported table) as statistics, without pulling the
+		// rows into the context. campaign_ingest reads the tool's LOG; this reads
+		// the data that log produced.
+		t.dataProfile(),
 		// Android APK static surface JSON: app asset, scoped hosts, intel facts
 		// and declared-app frontier candidates.
 		t.ingestAndroidSurface(),
 		// Task credentials (#3): reuse user-declared test accounts, record
 		// self-registered ones so they are not forgotten.
 		t.saveTaskCredential(), t.listTaskCredentials(),
+		// Attack state (the third graph): what this engagement currently owns.
+		// state_query before acting on a host; state_update after obtaining a
+		// session/credential/privilege. The planner reasons from this state.
+		t.stateQuery(), t.stateUpdate(),
+		// Campaign layer (parts 3-6): the material, footholds and reachability
+		// behind those entity keys. loot_* stores hashes/tickets/keys/cookies
+		// (sealed at rest); session_* binds a foothold to its shell_open PTY so a
+		// later run reuses it instead of authenticating again; pivot_* records how
+		// the next network is reached; authz_matrix_record turns a two-identity
+		// diff into a row, so access-control coverage is a table and not a memory.
+		t.lootAdd(), t.lootList(), t.lootGet(),
+		t.sessionAdd(), t.sessionList(), t.sessionUpdate(),
+		t.pivotAdd(), t.pivotList(), t.pivotGet(),
+		// Web shell ledger: the foothold a web-only engagement actually holds —
+		// URL, material, shell type, liveness — instead of a line in the transcript.
+		t.webshellAdd(), t.webshellList(), t.webshellStatus(),
+		// Payload shelf and getshell chains: what to send on this stack, and the
+		// ledger of what already worked here. arsenal_record is what makes the
+		// second run against a box start from this engagement's history.
+		t.arsenalSearch(), t.arsenalRecord(), t.arsenalList(), t.chainPlan(), t.chainRun(),
+		t.authzRecord(), t.authzMatrix(),
+		// Protocol evidence: a claim that rests on an SMB/LDAP/Kerberos/DB
+		// exchange has no HTTP snapshot to cite, so the capture itself becomes the
+		// evidence (sealed at rest) and evidence_bind attaches it to the finding.
+		t.evidenceRecord(), t.evidenceList(), t.evidenceBind(),
 		// Ghidra static analysis (optional sidecar; ARTEX_GHIDRA_URL). The tools
 		// report "not configured" instead of failing when the service is absent.
 		t.ghidraStatus(), t.ghidraAnalyze(), t.ghidraJob(), t.ghidraFunctions(),
@@ -805,6 +869,18 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 		// list_untested_assets: query untested assets in this task's scope on demand
 		// (by type + paginated), and decide on supplementary testing yourself.
 		t.listUntestedAssets(),
+		// harvest + data_profile: the operator can pull a range and see what it
+		// contains without leaving the conversation for a shell loop.
+		t.harvestRun(), t.dataProfile(),
+		// attack state: read-only view for the human interface.
+		t.stateQuery(), t.listAttackPaths(),
+		// phase_control: the operator can move the task's stage (the planner has it
+		// too; both paths write the same audit fact).
+		t.phaseControl(),
+		// campaign layer, read-only: what the task collected and what it holds.
+		// The human asks "do we have a hash for that host" far more often than it
+		// writes one, so the write tools stay with the workers.
+		t.lootList(), t.sessionList(), t.pivotList(), t.authzMatrix(), t.evidenceList(),
 	}
 }
 

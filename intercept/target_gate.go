@@ -618,6 +618,10 @@ func scopeGrantCover(grants []db.ScopeEgress, ct *checkedTarget) bool {
 			return false
 		}
 		for _, g := range grants {
+			if g.Kind == "domain" && g.Value == "*" {
+				// Unrestricted egress (ARTEX_EGRESS_OPEN_ALL): every host is granted.
+				return true
+			}
 			if g.Kind == "domain" && (h == g.Value || strings.HasSuffix(h, "."+g.Value)) {
 				return true
 			}

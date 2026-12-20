@@ -35,6 +35,12 @@ target AS (
          lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
          OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
        ))
+    -- Frozen at task creation: read the task's own snapshot (task_asset_links
+    -- source='collection'), not the live member list, so a later import into the
+    -- same collection cannot move an existing task's denominator.
+    OR (ts.kind='collection' AND EXISTS (
+         SELECT 1 FROM task_asset_links l
+         WHERE l.task_id = ts.task_id AND l.asset_id = a.id AND l.source = 'collection'))
   )
   JOIN context_tasks ctx ON ctx.task_id=ts.task_id
   WHERE ` + declaredScopeFilter + `
@@ -96,10 +102,11 @@ func (s *AssetStore) ListTaskScopeWithSources(taskID int64) ([]TaskScope, error)
 	rows, err := s.db.Query(`WITH `+directTaskContextCTE+`
 SELECT ts.id, ts.task_id, ts.kind, COALESCE(ts.company_id,0), COALESCE(c.name,''), COALESCE(ts.domain,''),
        COALESCE(ts.net::text,''), COALESCE(ts.value,''), ts.source, COALESCE(ts.reason,''), COALESCE(ts.expanded,false),
-       COALESCE(ts.approved_by_operator,false)
+       COALESCE(ts.approved_by_operator,false), COALESCE(ts.collection_id,0), COALESCE(col.name,'')
 FROM task_scope ts
 JOIN context_tasks ctx ON ctx.task_id=ts.task_id
 LEFT JOIN companies c ON c.id=ts.company_id
+LEFT JOIN asset_collections col ON col.id=ts.collection_id
 ORDER BY CASE WHEN ts.task_id=$1 THEN 0 ELSE 1 END, ts.id`, taskID)
 	if err != nil {
 		return nil, err
@@ -108,12 +115,15 @@ ORDER BY CASE WHEN ts.task_id=$1 THEN 0 ELSE 1 END, ts.id`, taskID)
 	out := []TaskScope{}
 	for rows.Next() {
 		var scope TaskScope
-		var companyID int64
-		if err := rows.Scan(&scope.ID, &scope.TaskID, &scope.Kind, &companyID, &scope.CompanyName, &scope.Domain, &scope.Net, &scope.Value, &scope.Source, &scope.Reason, &scope.Expanded, &scope.ApprovedByOperator); err != nil {
+		var companyID, collectionID int64
+		if err := rows.Scan(&scope.ID, &scope.TaskID, &scope.Kind, &companyID, &scope.CompanyName, &scope.Domain, &scope.Net, &scope.Value, &scope.Source, &scope.Reason, &scope.Expanded, &scope.ApprovedByOperator, &collectionID, &scope.CollectionName); err != nil {
 			return nil, err
 		}
 		if companyID > 0 {
 			scope.CompanyID = &companyID
+		}
+		if collectionID > 0 {
+			scope.CollectionID = &collectionID
 		}
 		out = append(out, scope)
 	}
@@ -226,6 +236,12 @@ context_assets AS (
          lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
          OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
        ))
+    -- Frozen at task creation: read the task's own snapshot (task_asset_links
+    -- source='collection'), not the live member list, so a later import into the
+    -- same collection cannot move an existing task's denominator.
+    OR (ts.kind='collection' AND EXISTS (
+         SELECT 1 FROM task_asset_links l
+         WHERE l.task_id = ts.task_id AND l.asset_id = a.id AND l.source = 'collection'))
   )
   JOIN context_tasks ctx ON ctx.task_id=ts.task_id
 )

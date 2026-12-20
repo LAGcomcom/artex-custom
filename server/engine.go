@@ -17,6 +17,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/refusal"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
@@ -720,6 +721,9 @@ type steerHooks struct {
 	// budget meters this intent's run (nil = no budget). Once exhausted, every tool
 	// but the write-back ones is refused with the wrap-up instruction.
 	budget *agent.IntentMeter
+	// probe is this intent's refusal ledger: it counts the declines observed and
+	// decides which hardening rung to inject. Nil disables the layer.
+	probe *agent.RefusalProbe
 }
 
 // Default number of reruns for idle turns (thinking only, neither body text nor tool
@@ -742,6 +746,22 @@ const defaultEmptyTurnNudges = 2
 // thinking-only is not empty. That layer also resends the whole prompt verbatim; for an idle turn dictated by the shape of the context, resending only makes the model think again. Here we append an instruction instead, letting it continue with the thinking it already produced — only a changed input gives reason for different behavior.
 const emptyTurnNudge = "[Idle-turn reminder] Your last turn produced only thinking — no body reply and no tool calls — " +
 	"so this turn yielded nothing. Execute the next step you just planned: either call a tool or write your conclusion. Do not repeat the thinking."
+
+// latestDecline reports whether the newest assistant turn is a model decline: it
+// carried body text and called no tool. A turn that called a tool is working, and
+// is never treated as a refusal no matter what its prose says.
+func latestDecline(messages []llm.Message) (refusal.Match, bool) {
+	for _, m := range slices.Backward(messages) {
+		if m.Role != llm.RoleAssistant {
+			continue
+		}
+		if len(m.ToolUses()) > 0 {
+			return refusal.Match{}, false
+		}
+		return refusal.Classify(m.Text())
+	}
+	return refusal.Match{}, false
+}
 
 // isThinkingOnlyTurn reports whether the latest assistant turn produced neither
 // text nor a tool call — i.e. the model spent the whole round thinking.
@@ -789,8 +809,7 @@ func (h steerHooks) Stop(ctx context.Context, messages []llm.Message) (bool, []s
 		prevent, blocking, msg = h.inner.Stop(ctx, messages)
 	}
 	// inner has already decided to hard-stop, or is already injecting its own rerun message → respect it and add nothing.
-	// limit<=0 = the user configured the "empty response retry count" as -1, i.e. explicitly disabled this layer.
-	if prevent || len(blocking) > 0 || h.nudges == nil || h.limit <= 0 || !isThinkingOnlyTurn(messages) {
+	if prevent || len(blocking) > 0 {
 		return prevent, blocking, msg
 	}
 	// A refused turn is empty as well, but there the provider declined the request;
@@ -799,6 +818,28 @@ func (h steerHooks) Stop(ctx context.Context, messages []llm.Message) (bool, []s
 	// refusal (terminalText) instead.
 	if stop := agent.LastStopReason(ctx); agent.IsRefusalStop(stop) {
 		log.Printf("[work %s] provider refused the turn (stop_reason=%s), not injecting an idle-turn rerun", h.label, stop)
+		return prevent, blocking, msg
+	}
+	// A decline written as ordinary prose (stop_reason=end_turn, no tool call) is
+	// the same dead end without the provider's help. Unlike the provider case, a
+	// changed instruction CAN get past it: inject the next rung of the hardening
+	// ladder instead of letting the run end as a completed turn with nothing
+	// written back.
+	if h.probe != nil {
+		if m, declined := latestDecline(messages); declined {
+			n := h.probe.Observe(m)
+			if n >= refusal.MaxAttempts {
+				log.Printf("[work %s] model declined (matched %q) with the hardening ladder spent (%d/%d), letting the run end as blocked",
+					h.label, m.Pattern, n, refusal.MaxAttempts)
+				return prevent, blocking, msg
+			}
+			log.Printf("[work %s] model declined in prose (matched %q, %s), injecting hardening rung %d/%d",
+				h.label, m.Pattern, m.Kind, n, refusal.MaxAttempts)
+			return false, []string{refusal.Ladder(n, m)}, ""
+		}
+	}
+	// limit<=0 = the user configured the "empty response retry count" as -1, i.e. explicitly disabled this layer.
+	if h.nudges == nil || h.limit <= 0 || !isThinkingOnlyTurn(messages) {
 		return prevent, blocking, msg
 	}
 	n := h.nudges.Add(1)
@@ -1573,6 +1614,19 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			workCtx = agent.WithSeedBudgetCap(workCtx, capDur)
 		}
 	}
+	// The refusal probe is per-intent and lives in workCtx: a decline in prose ends a
+	// run as a completed turn, and only the probe can tell that apart from real
+	// completion — captureRunSession marks it, the steer hooks harden against it, and
+	// the settlement below settles the intent blocked instead of done.
+	probe := agent.NewRefusalProbe()
+	workCtx = agent.WithRefusalProbe(workCtx, probe)
+	// Prior art for the technology this work item names (package playbook). Built
+	// per intent, because concurrent intents on one task touch different stacks, and
+	// the Worker is shared — the block therefore travels on the run's context.
+	if block, ids := e.playbookForIntent(intent); block != "" {
+		workCtx = agent.WithPlaybookBlock(workCtx, block)
+		log.Printf("[worker %s] task %s intent #%d playbook: %v", name, t.ID, intent.ID, ids)
+	}
 	// nudges deliberately sits outside the model_error rerun loop: the idle-turn rerun
 	// cap is a per-intent total, and one rerun round must not reset it back to zero.
 	hooks := steerHooks{
@@ -1582,6 +1636,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		limit:  e.emptyTurnNudgeLimit(),
 		label:  label,
 		budget: meter,
+		probe:  probe,
 	}
 	wTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	if wTaskID > 0 && e.m != nil && e.m.assets != nil {
@@ -1617,6 +1672,25 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		if sleepCtx(workCtx, retryBackoff) {
 			break // cancelled during backoff (kill/pause) → handled by the branches below
 		}
+		e.BeginLLMCall(t.ID)
+		if hasChatMessage {
+			reason, wrote, err = worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
+		} else {
+			reason, wrote, err = worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
+		}
+		e.EndLLMCall(t.ID)
+	}
+	// Refusal reruns. The harness injects one hardening instruction per tool-less
+	// streak (stopHookActive), so a model that declines, gets the correction, and
+	// declines again ends the run there. A fresh run starts a fresh streak and the
+	// next rung of the ladder, so the remaining positions are spent here instead of
+	// settling the intent on the first decline.
+	for attempt := 0; probe.Hardenable() && attempt < refusal.MaxAttempts &&
+		workCtx.Err() == nil && ectx.Err() == nil && !e.IsPaused(t.ID) && !e.isSettling(t.ID); attempt++ {
+		rung := probe.Harden()
+		last, _ := probe.Match()
+		log.Printf("[worker %s] task %s intent #%d declined in prose (matched %q); rerunning with hardening rung %d/%d",
+			name, t.ID, intent.ID, last.Pattern, rung, refusal.MaxAttempts)
 		e.BeginLLMCall(t.ID)
 		if hasChatMessage {
 			reason, wrote, err = worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
@@ -1826,6 +1900,14 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	switch {
 	case err != nil:
 		state = "blocked"
+	case agent.RefusalBlocked(workCtx):
+		// The model declined in prose and the hardening ladder is spent. Nothing was
+		// written back: "done" here would tell the planner this direction is covered,
+		// which is exactly the silent stall this probe exists to prevent.
+		state = "blocked"
+		if m, ok := probe.Match(); ok {
+			log.Printf("[worker %s] task %s intent #%d blocked: %s", name, t.ID, intent.ID, refusal.Summary(m))
+		}
 	case reason == harness.ReasonMaxTurns:
 		state = "exhausted"
 		log.Printf("[worker %s] intent %d hit the turn cap (exhausted), wrote back %s", name, intent.ID, wrote)
@@ -1836,6 +1918,8 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	var stateErr error
 	if state == "blocked" && isTaskLLMChainExhausted(err) {
 		stateErr = t.Store.SettleIntentClaimBlocked(intent.ID, token, db.IntentBlockedLLMQuota)
+	} else if state == "blocked" && agent.RefusalBlocked(workCtx) {
+		stateErr = t.Store.SettleIntentClaimBlocked(intent.ID, token, db.IntentBlockedRefusal)
 	} else {
 		stateErr = t.Store.SettleIntentClaim(intent.ID, token, state)
 	}

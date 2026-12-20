@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Autumn-27/artex/landlock"
 )
@@ -54,10 +55,30 @@ func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, err
 	}
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/mcp", rs.withAuth(rs.handleMCP))
 	rs.mux.HandleFunc("GET /v1/health", rs.withAuth(rs.handleHealth))
+	rs.mux.HandleFunc("GET /v1/capabilities", rs.withAuth(rs.handleCapabilities))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/exec", rs.withAuth(rs.handleExec))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/kill", rs.withAuth(rs.handleKill))
 	rs.mux.HandleFunc("DELETE /v1/tasks/{id}", rs.withAuth(rs.handleDelete))
 	return rs, nil
+}
+
+// handleCapabilities probes the configured worker image and returns the runtime
+// capability set. Backends without probing support return Known=false, never an
+// all-available set: callers must filter conservatively.
+func (rs *RunnerServer) handleCapabilities(w http.ResponseWriter, r *http.Request) {
+	prober, ok := rs.backend.(CapabilityProber)
+	if !ok {
+		writeRunnerJSON(w, http.StatusOK, UnknownCapabilities("backend does not support capability probing"))
+		return
+	}
+	refresh := r.URL.Query().Get("refresh") == "1"
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+	caps, err := prober.ProbeCapabilities(ctx, refresh)
+	if err != nil {
+		caps = UnknownCapabilities("capability probe failed: " + err.Error())
+	}
+	writeRunnerJSON(w, http.StatusOK, caps)
 }
 
 // Handler returns the HTTP handler for artex-runner.

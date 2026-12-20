@@ -47,6 +47,9 @@ func (t *ToolSet) recordCoverage() actool.CoreTool {
 				if missing := raw.DiscoveryArtifact.MissingChecks(); len(missing) > 0 {
 					return actool.Errorf("discovery_artifact incomplete; missing: " + strings.Join(missing, "; ")), nil
 				}
+				if err := t.verifyWordlistRun(raw.DiscoveryArtifact.WordlistRun, e.Surface); err != nil {
+					return actool.Errorf("discovery_artifact wordlist_run rejected: " + err.Error()), nil
+				}
 				if strings.TrimSpace(e.Evidence) == "" {
 					e.Evidence = raw.DiscoveryArtifact.CompactSummary()
 				}
@@ -138,9 +141,15 @@ func recordCoverageSchema() map[string]any {
 		return map[string]any{"type": "array", "minItems": 1, "items": str("non-empty description of an actual check"), "description": desc}
 	}
 	wordlist := obj(map[string]any{
-		"wordlist":       map[string]any{"type": "string", "minLength": 1, "description": "Name or path of the curated wordlist actually tested"},
-		"entries_tested": map[string]any{"type": "integer", "minimum": MinDiscoveryWordlistEntries},
-		"discovered":     map[string]any{"type": "array", "items": str("discovered route"), "description": "Route strings, not a count; use [] when none were discovered"},
+		"wordlist":        map[string]any{"type": "string", "minLength": 1, "description": "Path of the real wordlist actually tested (copy it from the wordlist_run result)"},
+		"entries_tested":  map[string]any{"type": "integer", "minimum": MinDiscoveryWordlistEntries, "description": "Actual entries tested; must equal the wordlist_run artifact line count"},
+		"run_id":          str("run_id returned by the wordlist_run tool (required unless artifact_path is given)"),
+		"artifact_path":   str("workspace-relative JSONL/manifest path returned by wordlist_run (alternative to run_id)"),
+		"wordlist_sha256": str("wordlist_sha256 returned by wordlist_run; must match the artifact"),
+		"target":          str("base URL the wordlist_run used; must match the artifact and the coverage surface host"),
+		"started_at":      str("started_at returned by wordlist_run (RFC3339Nano)"),
+		"finished_at":     str("finished_at returned by wordlist_run (RFC3339Nano)"),
+		"discovered":      map[string]any{"type": "array", "items": str("discovered route"), "description": "Route strings, not a count; use [] when none were discovered"},
 	}, "wordlist", "entries_tested")
 	artifact := obj(map[string]any{
 		"wordlist_run":            wordlist,

@@ -1,6 +1,9 @@
 ---
 name: api-security
 description: "Invoke this skill when the task is authorized offensive testing of a REST, GraphQL, WebSocket, or SOAP API beyond recon: authentication and authorization flaws (BOLA, IDOR, BFLA), JWT and OAuth weaknesses, GraphQL-specific abuse, input validation, business logic, rate-limit trust confusion, and excessive data exposure."
+phase: [vuln, exploit]
+keywords: [api, rest, graphql, websocket, soap, bola, bfla, jwt, oauth, mass assignment]
+
 ---
 
 # API Security Testing (REST, GraphQL, WebSocket, SOAP)
@@ -21,7 +24,7 @@ Attribution: adapted from the `api-security` playbook of [zhaoxuya520/reverse-sk
 ### Phase 1: discovery (handoff from api-recon)
 
 - Spec sources: `/swagger.json`, `/openapi.json`, `/api-docs`, `/graphql`, JS bundles, robots.txt.
-- Undocumented path brute force: ffuf with the bundled wordlists (`/opt/wordlists/api.txt` in the image, `./wordlists/api.txt` locally; `common.txt` for generic content discovery) or kiterunner for bigger runs.
+- Undocumented path brute force: ffuf with the bundled wordlists (`/opt/wordlists/api.txt` in the image, `./wordlists/api.txt` locally; `common.txt` for generic content discovery) or kiterunner for bigger runs. If ffuf or the bundled wordlist is absent (see the runtime capability block), use the `wordlist_run` tool only when a real wordlist exists; otherwise enumerate documented routes and report the missing resource as needs_follow_up instead of fabricating a brute-force run.
 - GraphQL introspection, three tiers: the full introspection query; a trimmed query if the full one is blocked; minimal `__schema { types { name } }` as the last probe.
 
 ### Phase 2: authentication
@@ -118,6 +121,11 @@ BFLA, function level:
 
 | Tool | Use | Notes |
 |---|---|---|
+| `http_identity` | named session material (headers/cookies per role) | built-in; save `user_a` / `admin` once, then pass `identity` to the three primitives |
+| `http_login` | one-shot login that stores the session as an identity | built-in; handles form/JSON login, hidden CSRF, JSON access tokens |
+| `http_request` | arbitrary method/header/body request | built-in; uses the task proxy, target gate and traffic capture |
+| `authz_diff` | two-identity response diff (status, body hash, JSON fields) | built-in; a diff is a lead, not proof |
+| `param_probe` | bounded quote/XSS/command/SSTI parameter triage | built-in; confirm any hit manually |
 | curl + jq | request replay and diffing | always available |
 | jwt_tool | JWT attack automation | pip-installable; verify before use |
 | ffuf, kiterunner | endpoint brute force | bundled lists at `/opt/wordlists/` in the image (`./wordlists/` locally): `common.txt` for content discovery, `api.txt` for API paths, `subdomains.txt` for vhost fuzz, `params.txt` for `?FUZZ=`; larger community tiers (`./wordlists/upstream/*.txt`) require an operator to run `wordlists/fetch-seclists.sh` (`--small`/`--medium`/`--full`) on the host beforehand — do not invoke `fetch-seclists.sh` from inside the container (`/opt/wordlists` is root-owned and not writable by uid 10001) |

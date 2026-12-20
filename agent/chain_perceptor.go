@@ -529,6 +529,16 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 		})
 	}
 
+	sortUnlockedChains(chains)
+	if len(chains) > maxUnlockedChains {
+		chains = chains[:maxUnlockedChains]
+	}
+	return chains
+}
+
+// sortUnlockedChains orders leads by priority, then by stable identifiers, so
+// mixing fact-derived and attack-state-derived rules cannot starve one source.
+func sortUnlockedChains(chains []UnlockedChain) {
 	sort.Slice(chains, func(i, j int) bool {
 		if chains[i].Priority != chains[j].Priority {
 			return chains[i].Priority > chains[j].Priority
@@ -541,10 +551,6 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 		}
 		return chains[i].NextAction < chains[j].NextAction
 	})
-	if len(chains) > maxUnlockedChains {
-		chains = chains[:maxUnlockedChains]
-	}
-	return chains
 }
 
 // openBlindspotHosts collects hosts that still carry unresolved observation

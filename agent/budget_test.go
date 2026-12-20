@@ -106,13 +106,29 @@ func TestDispatchStopsUnderOneWorkerEstimate(t *testing.T) {
 	}
 }
 
-func TestBudgetUnsetIsPassthrough(t *testing.T) {
-	for _, v := range []string{"", "0", "abc"} {
+func TestBudgetDefaultsAreOn(t *testing.T) {
+	for _, k := range []string{"ARTEX_TASK_BUDGET_TOKENS", "ARTEX_TASK_BUDGET_TURNS", "ARTEX_INTENT_BUDGET_TOKENS", "ARTEX_INTENT_BUDGET_TURNS"} {
+		t.Setenv(k, "")
+	}
+	task, intent := BudgetsFromEnv()
+	if task.Tokens != DefaultTaskBudgetTokens || task.Turns != Unlimited {
+		t.Fatalf("default task budget = %+v, want tokens %d turns unlimited", task, DefaultTaskBudgetTokens)
+	}
+	if intent.Tokens != DefaultIntentBudgetTokens || intent.Turns != Unlimited {
+		t.Fatalf("default intent budget = %+v, want tokens %d turns unlimited", intent, DefaultIntentBudgetTokens)
+	}
+	if NewBudgetLedger(task, intent) == nil {
+		t.Fatal("default budget produced a nil ledger; budgets are on by default")
+	}
+}
+
+func TestBudgetExplicitZeroDisables(t *testing.T) {
+	for _, v := range []string{"0", "abc"} {
 		for _, k := range []string{"ARTEX_TASK_BUDGET_TOKENS", "ARTEX_TASK_BUDGET_TURNS", "ARTEX_INTENT_BUDGET_TOKENS", "ARTEX_INTENT_BUDGET_TURNS"} {
 			t.Setenv(k, v)
 		}
 		if NewBudgetLedger(BudgetsFromEnv()) != nil {
-			t.Fatalf("env %q: got a ledger, want nil (no budget)", v)
+			t.Fatalf("env %q: got a ledger, want nil (budget disabled)", v)
 		}
 	}
 	// Without a budget on ctx the planner input and the worker turns are unchanged.

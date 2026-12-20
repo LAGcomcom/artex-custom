@@ -2,8 +2,37 @@ package db
 
 import (
 	"database/sql"
+	"os"
 	"strings"
 )
+
+// EnvEgressOpenAll mirrors sandbox.EnvEgressOpenAll: the deployment-wide switch
+// that drops the task-scope allowlist for worker egress and for the target gate.
+// The db package reads it directly so the gate (which only sees db.ScopeEgress)
+// and the panel agree with the runner proxy without threading a flag through
+// every caller.
+const EnvEgressOpenAll = "ARTEX_EGRESS_OPEN_ALL"
+
+func egressOpenAll() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvEgressOpenAll))) {
+	case "1", "true", "on", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
+// openEgressGrants is the wildcard grant set an unrestricted deployment reports
+// to the target gate: a domain "*" that covers every host, and the two full
+// address ranges that cover every IP literal and range. Block rules stay in
+// force in the gate, and the gate still resolves and re-checks each address.
+func openEgressGrants() []ScopeEgress {
+	return []ScopeEgress{
+		{Kind: "domain", Value: "*"},
+		{Kind: "cidr", Value: "0.0.0.0/0"},
+		{Kind: "cidr", Value: "::/0"},
+	}
+}
 
 // egressExecer is satisfied by *DB, *sql.DB and *sql.Tx.
 type egressExecer interface {
@@ -82,9 +111,32 @@ ORDER BY kind, value`, taskID, companyID)
 // network nor the gate (TestAllowRuleDoesNotSatisfyGate). The target gate
 // consults this set so it cannot demand an approval for a target whose
 // address space the operator already granted.
+// settingScopeAutoApprove decides whether a declared scope row grants egress
+// without an explicit operator approval. It is on unless the operator sets the
+// setting to false/0/off: the operator's default is "open what the task found",
+// and the deny-by-default posture becomes an explicit choice.
+const settingScopeAutoApprove = "scope_auto_approve"
+
+// ScopeAutoApprove reports whether unapproved (agent- and auto-written) scope
+// rows grant egress. An unset setting means on.
+func (d *DB) ScopeAutoApprove() bool {
+	v, ok, err := d.GetSetting(settingScopeAutoApprove)
+	if err != nil || !ok {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "false", "0", "off", "no":
+		return false
+	}
+	return true
+}
+
 func (d *DB) TaskEgressGrants(taskID int64) ([]ScopeEgress, error) {
 	if taskID <= 0 {
 		return nil, nil
+	}
+	if egressOpenAll() {
+		return openEgressGrants(), nil
 	}
 	seenDom := map[string]bool{}
 	seenCIDR := map[string]bool{}
@@ -109,7 +161,14 @@ func (d *DB) TaskEgressGrants(taskID int64) ([]ScopeEgress, error) {
 			out = append(out, ScopeEgress{Kind: kind, Value: value})
 		}
 	}
-	rows, err := d.Query(`SELECT kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,''), COALESCE(company_id,0) FROM task_scope WHERE task_id=$1 AND approved_by_operator=true AND COALESCE(expanded,false)=false`, taskID)
+	// Auto-approve on (the default): every declared row in the task's scope grants
+	// egress, so a host the agent just discovered does not wait for a click.
+	// Off: only operator-approved rows do (the deny-by-default posture).
+	approved := "AND approved_by_operator=true"
+	if d.ScopeAutoApprove() {
+		approved = ""
+	}
+	rows, err := d.Query(`SELECT kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,''), COALESCE(company_id,0) FROM task_scope WHERE task_id=$1 `+approved+` AND COALESCE(expanded,false)=false`, taskID)
 	if err != nil {
 		return nil, err
 	}

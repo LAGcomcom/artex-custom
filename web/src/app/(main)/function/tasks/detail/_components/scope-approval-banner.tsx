@@ -20,6 +20,10 @@ const SCOPE_BANNER_INLINE_LIMIT = 6;
 export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
   const [rows, setRows] = useState<TaskScopeRow[] | null>(null);
   const [egress, setEgress] = useState<TaskEgressGrant[]>([]);
+  // scope_auto_approve (settings.scope_auto_approve, default on): the server
+  // already lets every declared row through, so there is nothing to approve and
+  // the banner must stay out of the way.
+  const [autoApprove, setAutoApprove] = useState(false);
   const [busy, setBusy] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const loadedTaskID = useRef<string | null>(null);
@@ -41,6 +45,7 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
             if (!live || seq !== requestSeq.current) return;
             setRows(Array.isArray(result.scope) ? result.scope : []);
             setEgress(Array.isArray(result.egress) ? result.egress : []);
+            setAutoApprove(result.auto_approve === true);
           })
           // A 503 without an asset store is expected; an unknown list renders nothing.
           .catch(() => {
@@ -56,8 +61,8 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
     };
   }, [taskId]);
 
-  const pending = rows ? pendingScopeApprovals(rows, taskId, egress) : [];
-  if (!rows || pending.length === 0) return null;
+  const pending = rows && !autoApprove ? pendingScopeApprovals(rows, taskId, egress) : [];
+  if (!rows || autoApprove || pending.length === 0) return null;
   // A long list (an agent can add hundreds of hosts) stays folded: the banner sits in
   // the sticky page header, and every row it takes comes out of the tab below it.
   const collapsible = pending.length > SCOPE_BANNER_INLINE_LIMIT;

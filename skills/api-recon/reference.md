@@ -301,7 +301,7 @@ When the server validates sessions step by step (signed cookies that cannot be f
 3. **Phase 1b**: path anchor window expansion + binding layer → `param_candidates.json` (section J)
 4. Reverse-engineer A1/A2/A3 → write a site-specific `config.json`
 5. **Read and adjust** `runtime_harvest.js` / `preload.js` before executing
-6. `runtimeMode=depth`: `npm ci --ignore-scripts` (installs the versions in `package-lock.json`) → run the adjusted harvest script
+6. `runtimeMode=depth`: only when the runtime capability block reports `node` and `npm`: `npm ci --ignore-scripts` (installs the versions in `package-lock.json`) → run the adjusted harvest script. Without Node, depth mode is unavailable — use panel-hosted `browser` coverage mode or record a needs_follow_up gap.
 7. `runtimeMode=coverage/both`: inject the adjusted preload at document-start → browser MCP dynamic enumeration + **parameter trigger matrix**
 8. Modules do not render → **section I permission-tree restoration** → patch stubs → rerun
 9. Multi-sample parameter diff + error-driven inference → `params_merged.json`
@@ -366,7 +366,7 @@ python3 -c "import json; m=json.load(open('recon/route_map.json')); r=set(json.l
 ### I5. Rerun runtime and compare
 
 ```bash
-node recon/runtime_harvest.js recon/config.json
+node "$OUTDIR/recon/runtime_harvest.js" "$OUTDIR/config.json"
 # compare runtime_api.json entry counts before/after forging; check whether module APIs such as /attack and /asset appear
 ```
 

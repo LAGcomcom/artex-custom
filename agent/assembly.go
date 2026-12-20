@@ -21,6 +21,7 @@ type DeferredInfo struct {
 	SSRFVerificationGuidance string            // operator-configured verification destination, independent of skills
 	FindingGuidance          string            // derived from the final permitted tools, including DB overrides
 	SkillIndex               string            // names-only skill index for the system prompt ("" when no skills)
+	SkillRouter              *SkillRouter      // per-intent skill selection; nil when no skills (router disabled)
 	Deferred                 []string          // all MCP tool names (schema withheld)
 	GlobalNames              []string          // MCP names to list in the system-prompt block
 	Unlock                   *actool.UnlockSet // shared call-gate; nil when no MCP tools

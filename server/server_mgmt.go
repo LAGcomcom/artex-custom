@@ -1837,7 +1837,11 @@ func skillRelPath(file string) (string, string) {
 	if clean == "." || filepath.IsAbs(clean) || strings.HasPrefix(clean, "..") {
 		return "", "invalid path"
 	}
-	return clean, ""
+	// 5. The client-facing form is always slash-separated: a skill path travels back
+	//    through a URL (file read/write/delete, zip entries) and filepath.Clean turns
+	//    "/" into "\" on Windows. Returning the OS form made walkSkillFiles' output
+	//    unusable as input here, and it is rejected above as a blocked character.
+	return filepath.ToSlash(clean), ""
 }
 
 // walkSkillFiles returns all files under root (relative to root), sorted,
@@ -1855,6 +1859,9 @@ func walkSkillFiles(root string) ([]string, error) {
 		if relErr != nil || rel == "." {
 			return nil
 		}
+		// Slash form on every platform: these names are handed back to the file
+		// read/write/delete endpoints, and skillRelPath refuses "\".
+		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
 			entries = append(entries, rel+"/")
 		} else {

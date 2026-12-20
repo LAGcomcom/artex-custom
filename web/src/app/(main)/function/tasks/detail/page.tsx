@@ -56,7 +56,10 @@ import { ScopeApprovalBanner } from "./_components/scope-approval-banner";
 import { initialTaskDetailState, taskDetailReducer } from "./_state/task-detail.reducer";
 import { initTaskLLMControlState, type TaskLLMDraft, taskLLMControlReducer } from "./_state/task-llm-control.reducer";
 import { AssetsTab } from "./_tabs/assets-tab";
+import { AttackPathsTab } from "./_tabs/attack-paths-tab";
+import { AttackStateTab } from "./_tabs/attack-state-tab";
 import { BroadcastTab } from "./_tabs/broadcast-tab";
+import { CampaignTab } from "./_tabs/campaign-tab";
 import { CoverageGraphTab } from "./_tabs/coverage-graph-tab";
 import { CredentialsTab } from "./_tabs/credentials-tab";
 import { FindingsTab } from "./_tabs/findings-tab";
@@ -71,6 +74,12 @@ const TABS = [
   { value: "sessions", label: t("Sessions") },
   { value: "overview", label: t("Overview") },
   { value: "graph", label: t("Exploration graph") },
+  // The campaign layer sits right after the exploration graph: "what we tried"
+  // then "what we own" then "where the chain goes" reads in the order an
+  // operator actually asks the questions.
+  { value: "state", label: t("Attack state") },
+  { value: "paths", label: t("Attack paths") },
+  { value: "campaign", label: t("Campaign") },
   { value: "broadcast", label: t("Broadcast") },
   { value: "dreamer", label: "Dreamer" },
   { value: "findings", label: t("Findings") },
@@ -453,10 +462,10 @@ function TaskDetailInner() {
               <ArrowLeftIcon />
             </Link>
           </Button>
-          <h1 className="min-w-0 flex-1 truncate text-sm font-semibold" title={task.name || task.description}>
+          <h1 className="min-w-0 flex-1 truncate font-semibold text-sm" title={task.name || task.description}>
             {task.name || task.description}
           </h1>
-          <code className="hidden rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground sm:inline">
+          <code className="hidden rounded bg-muted px-1.5 py-0.5 font-mono text-muted-foreground text-xs sm:inline">
             {task.id}
           </code>
           <Separator orientation="vertical" className="mx-1 hidden h-4 sm:block" />
@@ -535,7 +544,7 @@ function TaskDetailInner() {
             {controlLabel}
           </Button>
         </div>
-        <p className="truncate text-xs text-muted-foreground">{task.goal}</p>
+        <p className="truncate text-muted-foreground text-xs">{task.goal}</p>
         <ScopeApprovalBanner key={id} taskId={id} />
         {/* Tabs */}
         <div className="no-scrollbar min-w-0 overflow-x-auto">
@@ -544,7 +553,7 @@ function TaskDetailInner() {
               <TabsTrigger key={tabItem.value} value={tabItem.value}>
                 {tabItem.label}
                 {tabItem.value === "intercept" && interceptPendingCount > 0 && (
-                  <span className="ml-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold leading-none text-white">
+                  <span className="ml-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 font-semibold text-[10px] text-white leading-none">
                     {interceptPendingCount > 99 ? "99+" : interceptPendingCount}
                   </span>
                 )}
@@ -564,6 +573,15 @@ function TaskDetailInner() {
         </TabsContent>
         <TabsContent value="graph" className="mt-0">
           <GraphTab taskId={id} />
+        </TabsContent>
+        <TabsContent value="state" className="mt-0">
+          <AttackStateTab taskId={id} />
+        </TabsContent>
+        <TabsContent value="paths" className="mt-0">
+          <AttackPathsTab taskId={id} />
+        </TabsContent>
+        <TabsContent value="campaign" className="mt-0">
+          <CampaignTab key={id} taskId={id} terminal={terminal} />
         </TabsContent>
         <TabsContent value="broadcast" className="mt-0">
           <BroadcastTab taskId={id} />

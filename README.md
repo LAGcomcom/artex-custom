@@ -317,7 +317,9 @@ worker remains confined to the intent it claimed.
   Switching Turbo off stops further automatic decisions; the recorded ones and their pins stay
   until revoked. Each switch is recorded in the task's activity history like a gate flip.
 - **Budgets**: `ARTEX_TASK_BUDGET_TOKENS` / `ARTEX_TASK_BUDGET_TURNS` cap a whole task (planner and
-  workers); `ARTEX_INTENT_BUDGET_TOKENS` / `ARTEX_INTENT_BUDGET_TURNS` cap one worker run. Near the
+  workers); `ARTEX_INTENT_BUDGET_TOKENS` / `ARTEX_INTENT_BUDGET_TURNS` cap one worker run. Token caps
+  are on by default (20,000,000 for a task, 2,000,000 for one worker run); set a variable to 0 to
+  remove that cap. Near the
   limit the task enters a forced wrap-up; a worker is not started when the remaining budget cannot
   cover it. A normal planner round is only started when the remaining budget covers the planner
   estimate and the next worker; past the task budget plus the reserve the final goal judgment is
@@ -780,9 +782,10 @@ main agent and chat agents receive a code-owned prompt block with the profile's 
 exact rate/delay flags for the installed scanners. It tells them to test one host at a time, back
 off on 429/503 and never raise the rate to meet a deadline.
 
-**Run budgets (off by default)**: `ARTEX_TASK_BUDGET_TOKENS` / `ARTEX_TASK_BUDGET_TURNS` cap a
+**Run budgets (on by default)**: `ARTEX_TASK_BUDGET_TOKENS` / `ARTEX_TASK_BUDGET_TURNS` cap a
 task's total spend (planner rounds and workers); `ARTEX_INTENT_BUDGET_TOKENS` /
-`ARTEX_INTENT_BUDGET_TURNS` cap one worker run. Unset or `0` means unlimited. A worker is not
+`ARTEX_INTENT_BUDGET_TURNS` cap one worker run. The token caps default to 20,000,000 and
+2,000,000; set a variable to `0` to remove that cap. Turns are unlimited unless set. A worker is not
 started when the remaining task budget cannot cover its estimated cost (the average of finished
 workers, else 50,000 tokens and 10 turns). Near the wrap-up reserve (the larger of 5% and 20,000
 tokens, and 2 turns) the task enters a forced wrap-up: the planner writes a summary and final goal

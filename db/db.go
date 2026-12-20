@@ -137,6 +137,11 @@ var (
 	testSchemaReady atomic.Bool
 )
 
+// ready reports whether the store is wired to an open database. A store built
+// from an uninitialised DB returns an error instead of panicking, so callers
+// (the planner overview in particular) can degrade to a campaign_error.
+func (d *DB) ready() bool { return d != nil && d.DB != nil }
+
 // DB wraps the shared *sql.DB. PG handles its own connection pool + concurrency
 // (MVCC), so unlike the old SQLite store there is no process-wide write mutex.
 type DB struct{ *sql.DB }
@@ -433,8 +438,36 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
 // that MCP is enabled/configured.
 var builtinSkillVisibility = map[string][]string{
-	"api-recon":       {"pentest", "worker"},
-	"android-surface": {"pentest", "worker"},
+	// Web / API line (the packs that ship in this deployment).
+	"api-recon":               {"pentest", "worker"},
+	"api-security":            {"pentest", "worker"},
+	"nuclei-scan":             {"pentest", "worker"},
+	"finding-evidence":        {"pentest", "worker"},
+	"ai-app-security":         {"pentest", "worker"},
+	"web-sqli":                {"pentest", "worker"},
+	"web-xss":                 {"pentest", "worker"},
+	"web-ssrf":                {"pentest", "worker"},
+	"web-idor":                {"pentest", "worker"},
+	"web-file-upload":         {"pentest", "worker"},
+	"web-ssti":                {"pentest", "worker"},
+	"web-xxe":                 {"pentest", "worker"},
+	"web-command-injection":   {"pentest", "worker"},
+	"web-request-smuggling":   {"pentest", "worker"},
+	"web-deserialization":     {"pentest", "worker"},
+	"web-race-condition":      {"pentest", "worker"},
+	"web-business-logic":      {"pentest", "worker"},
+	"web-parameter-pollution": {"pentest", "worker"},
+	"web-open-redirect":       {"pentest", "worker"},
+	"web-graphql":             {"pentest", "worker"},
+	"web-waf-bypass":          {"pentest", "worker"},
+	// Pivot and reverse line: these directories exist in this checkout.
+	"pivot-tunnel":    {"pentest", "worker"},
+	"java-auth-audit": {"pentest", "worker"},
+	"js-reverse":      {"pentest", "worker"},
+	// Deliberately not seeded: playwright-cli and scopesentry stay opt-in. Any
+	// name added here must exist as skills/<name>/SKILL.md — the test below
+	// enforces that so the UI, the visibility rows and the on-disk tree cannot
+	// drift apart again.
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default

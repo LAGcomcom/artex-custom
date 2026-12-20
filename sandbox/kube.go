@@ -132,6 +132,8 @@ type KubernetesBackend struct {
 	// never: prefixes no task scope may open (neverCIDRs, ClusterCIDRs, API
 	// server, NAT64 forms of ProxyDeniedCIDRs).
 	never []netip.Prefix
+	// caps caches the probed capabilities of cfg.WorkerImage.
+	caps *CapabilityCache
 }
 
 // DefaultProxyDeniedCIDRs mirrors the proxy's default-denied IPv4 prefixes that a
@@ -277,6 +279,7 @@ func NewKubernetesBackend(cfg KubeConfig) (*KubernetesBackend, error) {
 		tasks:      map[string]*kubeTask{},
 		locks:      map[string]*kubeTaskLock{},
 		never:      never,
+		caps:       NewCapabilityCache(),
 	}, nil
 }
 

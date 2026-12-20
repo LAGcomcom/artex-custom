@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,6 +46,9 @@ func TestDiscoveryQualityGateTableDriven(t *testing.T) {
 	workerTS := NewToolSet(store, "worker#1")
 	workerTS.SetTaskID(task.ID)
 	workerTS.SetAssetStore(as, as.Companies())
+	workerTS.SetWorkBase(t.TempDir())
+	srv := testWordlistTarget(t)
+	run := runWordlistArtifactForTest(t, workerTS, srv.URL, 120)
 
 	plannerTS := NewToolSet(store, "planner")
 	plannerTS.SetTaskID(task.ID)
@@ -96,35 +100,35 @@ func TestDiscoveryQualityGateTableDriven(t *testing.T) {
 		t.Fatalf("expected goal_met route-exhaustion claim rejected without coverage, got err=%v res=%s", err, res.Flatten())
 	}
 
-	partialCov := json.RawMessage(`{
-		"surface": "https://api.lab.local/",
+	partialCov := json.RawMessage(fmt.Sprintf(`{
+		"surface": %q,
 		"risk_area": "route_discovery",
 		"outcome": "no_issue_found",
 		"evidence": "ran partial wordlist only",
 		"discovery_artifact": {
-			"wordlist_run": {"wordlist": "skills/api-recon/wordlists/api.txt", "entries_tested": 120},
+			"wordlist_run": {"wordlist": %q, "entries_tested": %d, "run_id": %q, "artifact_path": %q},
 			"nested_paths": []
 		}
-	}`)
+	}`, srv.URL, run.Wordlist, run.EntriesTested, run.RunID, run.ArtifactPath))
 	res, err = workerTS.recordCoverage().Call(t.Context(), partialCov, nil)
 	if err != nil || !res.IsError || !strings.Contains(res.Flatten(), "(b)") {
 		t.Fatalf("expected partial record_coverage rejected citing missing checks, got err=%v res=%s", err, res.Flatten())
 	}
 
 	// 3. Complete 5-part record_coverage artifact succeeds and unlocks exhaustion claim.
-	fullCov := json.RawMessage(`{
-		"surface": "https://api.lab.local/",
+	fullCov := json.RawMessage(fmt.Sprintf(`{
+		"surface": %q,
 		"risk_area": "route_discovery",
 		"outcome": "no_issue_found",
 		"evidence": "full 5-part discovery complete",
 		"discovery_artifact": {
-			"wordlist_run": {"wordlist": "skills/api-recon/wordlists/api.txt", "entries_tested": 120, "discovered": ["/api/v1/users"]},
+			"wordlist_run": {"wordlist": %q, "entries_tested": %d, "run_id": %q, "artifact_path": %q, "discovered": ["/api/v1/users"]},
 			"nested_paths": ["/api/v1/users/profile", "/api/v1/users/keys"],
 			"parameters_tested": ["id", "role", "page"],
 			"method_matrix": ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
 			"static_docs_js_reviewed": ["/docs", "/static/app.js"]
 		}
-	}`)
+	}`, srv.URL, run.Wordlist, run.EntriesTested, run.RunID, run.ArtifactPath))
 	res, err = workerTS.recordCoverage().Call(t.Context(), fullCov, nil)
 	if err != nil || res.IsError {
 		t.Fatalf("expected complete record_coverage accepted, got err=%v res=%s", err, res.Flatten())

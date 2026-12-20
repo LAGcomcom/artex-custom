@@ -230,9 +230,21 @@ func TestWorkerIntentProjectionKeepsOperatorBlock(t *testing.T) {
 	if want, got := operatorBlock(full), operatorBlock(out); want == "" || got != want {
 		t.Errorf("operator block differs from the full overview:\n got: %q\nwant: %q", got, want)
 	}
-	// This task has no credentials: no empty section is printed for them.
-	if strings.Contains(out, "[Counters, intents and coverage]") {
-		t.Errorf("empty counters section printed: %s", out)
+	// The counters section carries the phase block now, so it is expected to be
+	// printed — but never empty: an empty section is noise the worker has to read
+	// past. This task has no credentials, so nothing credential-shaped may appear
+	// in it either.
+	if i := strings.Index(out, "[Counters, intents and coverage]:\n"); i >= 0 {
+		rest := out[i+len("[Counters, intents and coverage]:\n"):]
+		line, _, _ := strings.Cut(rest, "\n")
+		if strings.TrimSpace(line) == "" || strings.TrimSpace(line) == "{}" {
+			t.Errorf("empty counters section printed: %q", line)
+		}
+		for _, cred := range []string{"task_credentials", "OPERATOR_CRED_NOTE", "AGENT_CRED_NOTE"} {
+			if strings.Contains(line, cred) {
+				t.Errorf("credential %q leaked into the counters section: %s", cred, line)
+			}
+		}
 	}
 }
 

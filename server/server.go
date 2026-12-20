@@ -34,6 +34,7 @@ import (
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/report"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/server/perm"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
@@ -238,6 +239,13 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	}
 	s.engine.SetKillSwitchConfig(dataDir, s.execPriv)
 	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
+	if sc, ok := s.sandboxClient.(interface {
+		Capabilities(context.Context, bool) (sandbox.WorkerCapabilities, error)
+	}); ok {
+		agent.SetWorkerCapabilityProvider(func(ctx context.Context) (sandbox.WorkerCapabilities, error) {
+			return sc.Capabilities(ctx, false)
+		})
+	}
 	if s.sandboxMode != "" {
 		agent.SetSandboxExecutor(&agent.SandboxExecutor{
 			Mode:          s.sandboxMode,
@@ -1072,6 +1080,31 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/settings/web-search/test", perm.Authenticated, s.testWebSearch)
 	s.handle(mux, "POST /api/settings/global-proxy/test", perm.Authenticated, s.testGlobalProxy)
 	s.handle(mux, "GET /api/report", perm.Authenticated, s.getReport)
+	// Campaign layer, read-only: what the engagement collected and holds. Writes
+	// go through the agent tools, so the console cannot corrupt a hash by hand.
+	// ?reveal=1 returns sealed values (loot, pivot proxy, evidence transcript);
+	// the default redacts them, mirroring how task_credentials masks passwords.
+	s.handle(mux, "GET /api/campaign/loot", perm.Authenticated, s.getCampaignLoot)
+	s.handle(mux, "GET /api/campaign/sessions", perm.Authenticated, s.getCampaignSessions)
+	// The one console write: an operator correcting a foothold lifecycle after a
+	// task ended or a sandbox was rebuilt. Only status and notes are accepted.
+	s.handle(mux, "PATCH /api/campaign/sessions/{id}", perm.Authenticated, s.postCampaignSessionStatus)
+	s.handle(mux, "GET /api/campaign/pivots", perm.Authenticated, s.getCampaignPivots)
+	s.handle(mux, "GET /api/campaign/authz", perm.Authenticated, s.getCampaignAuthz)
+	s.handle(mux, "GET /api/campaign/evidence", perm.Authenticated, s.getCampaignEvidence)
+	s.handle(mux, "GET /api/campaign/evidence/kinds", perm.Authenticated, s.getCampaignEvidenceKinds)
+	s.handle(mux, "GET /api/campaign/webshells", perm.Authenticated, s.getCampaignWebshells)
+	s.handle(mux, "GET /api/campaign/arsenal", perm.Authenticated, s.getCampaignArsenal)
+	s.handle(mux, "POST /api/campaign/webshells/{id}/status", perm.Authenticated, s.postCampaignWebshellStatus)
+	s.handle(mux, "GET /api/campaign/topology", perm.Authenticated, s.getCampaignTopology)
+	// The campaign state the console could not see: the third graph (what we
+	// own), the persisted paths (the next move, with readiness already judged),
+	// the six-stage spine, and the named HTTP identities. Same contract as the
+	// read-only handlers above: redacted by default, ?reveal=1 for sealed values.
+	s.handle(mux, "GET /api/campaign/state", perm.Authenticated, s.getCampaignState)
+	s.handle(mux, "GET /api/campaign/paths", perm.Authenticated, s.getCampaignPaths)
+	s.handle(mux, "GET /api/campaign/phase", perm.Authenticated, s.getCampaignPhase)
+	s.handle(mux, "GET /api/campaign/identities", perm.Authenticated, s.getCampaignIdentities)
 	s.handle(mux, "GET /api/chat/mentions", perm.Authenticated, s.searchChatMentions)
 	s.handle(mux, "POST /api/chat", perm.Authenticated, s.chat)
 	s.handle(mux, "POST /api/chat/upload", perm.Authenticated, s.chatUpload) // upload method 1: files land in uploads/ under the conversation/task work dir
@@ -1137,6 +1170,14 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/sync/scopesentry/projects", perm.Authenticated, s.syncSSProjects)
 	s.handle(mux, "GET /api/sync/scopesentry/tasks", perm.Authenticated, s.syncSSTasks)
 	s.handle(mux, "POST /api/sync/scopesentry/sync", perm.Authenticated, s.syncSSRun)
+	// asset sync — FOFA data source (REST, key sealed in settings.fofa_key)
+	s.handle(mux, "GET /api/sync/fofa/status", perm.Authenticated, s.syncFofaStatus)
+	s.handle(mux, "POST /api/sync/fofa/datasource", perm.Authenticated, s.syncFofaDatasource)
+	s.handle(mux, "POST /api/sync/fofa/query", perm.Authenticated, s.syncFofaQuery)
+	s.handle(mux, "POST /api/sync/fofa/sync", perm.Authenticated, s.syncFofaRun)
+	// asset collections (explicit asset sets; task targets)
+	s.handle(mux, "GET /api/collections", perm.Authenticated, s.listCollections)
+	s.handle(mux, "DELETE /api/collections/{id}", perm.Authenticated, s.deleteCollection)
 	// Skill CRUD (filesystem)
 	s.handle(mux, "GET /api/skills", perm.Authenticated, s.fsListSkills)
 	s.handle(mux, "POST /api/skills", perm.Authenticated, s.fsCreateSkill)
@@ -1990,20 +2031,32 @@ func truncateReply(s string) string {
 	return string(r[:max]) + "…"
 }
 
+// defaultTaskTimeoutSeconds is the task-level wall clock a new task gets when
+// the caller does not name one. Twenty-four hours covers a normal engagement
+// day while still stopping a forgotten task; pass 0 to opt out.
+//
+// Contract (product decision, keep it documented where callers read it):
+// timeout_seconds omitted -> 24h for a new task; an explicit 0 means no limit at
+// all. 0 therefore has to be sent deliberately; a client that forgets the field
+// gets the 24h default rather than an unbounded task, and the response echoes the
+// value it applied in timeout_seconds. CLI and MCP callers see the same field.
+const defaultTaskTimeoutSeconds = 24 * 60 * 60
+
 type createTaskReq struct {
 	Name                 string   `json:"name,omitempty"` // optional task name; omitted/empty = unnamed
 	CategoryID           *int64   `json:"category_id,omitempty"`
 	Description          string   `json:"description"`
 	Goal                 string   `json:"goal"`
-	LLMProfileID         *int64   `json:"llm_profile_id,omitempty"`  // the LLM profile to run this task on; omitted/null = use the active profile
-	LLMProfileIDs        []int64  `json:"llm_profile_ids,omitempty"` // ordered task-level profile chain; the first entry takes effect initially
-	SourceTaskIDs        []string `json:"source_task_ids,omitempty"` // direct, read-only inherited source tasks
-	CompanyIDs           []int64  `json:"company_ids,omitempty"`     // links the company scope and snapshots its current assets; does not copy assets or force intent generation
-	TimeoutSeconds       int      `json:"timeout_seconds"`
+	LLMProfileID         *int64   `json:"llm_profile_id,omitempty"`    // the LLM profile to run this task on; omitted/null = use the active profile
+	LLMProfileIDs        []int64  `json:"llm_profile_ids,omitempty"`   // ordered task-level profile chain; the first entry takes effect initially
+	SourceTaskIDs        []string `json:"source_task_ids,omitempty"`   // direct, read-only inherited source tasks
+	CompanyIDs           []int64  `json:"company_ids,omitempty"`       // links the company scope and snapshots its current assets; does not copy assets or force intent generation
+	CollectionIDs        []int64  `json:"collection_ids,omitempty"`    // attaches frozen asset collections as task targets; snapshots their members into the test-asset list
+	TimeoutSeconds       *int     `json:"timeout_seconds"`             // omitted = default 24h; explicit 0 = no limit
 	LLMRotate            *bool    `json:"llm_rotate"`                  // distribute worker intents across the ordered profiles
 	PlanHeartbeatSeconds int      `json:"plan_heartbeat_seconds"`      // planner heartbeat interval (seconds); 0/omitted = default 600 (10min); floor = default = 600, lower values are raised to 600
 	PlanQuietMode        *bool    `json:"plan_quiet_mode,omitempty"`   // planner quiet-mode switch (#86); omitted = default on; false = edge rounds always plan
-	TargetGate           *bool    `json:"target_gate,omitempty"`       // approval gate for asset targets; omitted/null defaults ON for scoped tasks (company_ids or intercept_rules) and OFF otherwise; pass false to explicitly opt out
+	TargetGate           *bool    `json:"target_gate,omitempty"`       // approval gate for asset targets; omitted/null defaults ON for scoped tasks (company_ids, collection_ids or intercept_rules) and OFF otherwise; pass false to explicitly opt out
 	Turbo                *bool    `json:"turbo,omitempty"`             // Turbo mode: approval requests of the task are accepted automatically and recorded as decided by turbo; omitted/null/true = on, false = off. It does not change target_gate, block rules or sandbox egress.
 	SeedFirstIntent      *bool    `json:"seed_first_intent,omitempty"` // issue one seed intent at creation (content = description + goal) so a worker can start right away without waiting for the first planner round; omitted/null = default off, the standard plan-then-execute flow. Pass true explicitly to enable (for CTF tasks often solved in one work, this skips the pre-start planner round).
 	CoverageEnabled      *bool    `json:"coverage_enabled,omitempty"`  // asset coverage feature; omitted/null = default on (true). false = disables coverage calculation/display/auto-accumulated scope + hides add_task_scope/list_untested_assets. company links are unaffected.
@@ -2044,8 +2097,14 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if req.TimeoutSeconds < 0 {
-		req.TimeoutSeconds = 0
+	// Task-level wall clock defaults to 24h so a forgotten task cannot run
+	// forever; an explicit 0 still means "no limit" for the operator who wants it.
+	timeoutSeconds := defaultTaskTimeoutSeconds
+	if req.TimeoutSeconds != nil {
+		timeoutSeconds = *req.TimeoutSeconds
+	}
+	if timeoutSeconds < 0 {
+		timeoutSeconds = 0
 	}
 	if len(req.SourceTaskIDs) > db.MaxTaskSourceCount {
 		writeErr(w, 400, fmt.Sprintf("at most %d source tasks may be selected", db.MaxTaskSourceCount))
@@ -2072,6 +2131,12 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.CompanyIDs = companyIDs
+	collectionIDs, err := db.NormalizeTaskCollectionIDs(req.CollectionIDs)
+	if err != nil {
+		writeErr(w, 400, fmt.Sprintf("invalid linked collections: at most %d valid collections may be selected", db.MaxTaskCollectionCount))
+		return
+	}
+	req.CollectionIDs = collectionIDs
 	interceptRules, err := buildTaskInterceptRules(req.InterceptRules)
 	if err != nil {
 		writeErr(w, 400, "invalid task-level intercept rules: "+err.Error())
@@ -2083,8 +2148,8 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	t, err := s.m.CreateTaskWithOptions(req.Description, req.Goal, db.TaskCreateOptions{
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
-		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
-		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds, PlanQuietMode: req.PlanQuietMode,
+		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, CollectionIDs: req.CollectionIDs, LLMProfileIDs: req.LLMProfileIDs,
+		TimeoutSeconds: timeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds, PlanQuietMode: req.PlanQuietMode,
 		CoverageEnabled:     req.CoverageEnabled,
 		TaskMode:            req.TaskMode,
 		CoverageProfile:     req.CoverageProfile,
@@ -2102,6 +2167,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(err, db.ErrTaskCompanyIDsInvalid) || errors.Is(err, db.ErrTaskCompanyNotFound) {
 			writeErr(w, 400, "linked company not found or invalid")
+			return
+		}
+		if errors.Is(err, db.ErrTaskCollectionIDsInvalid) || errors.Is(err, db.ErrTaskCollectionNotFound) {
+			writeErr(w, 400, "linked collection not found or invalid")
 			return
 		}
 		if errors.Is(err, db.ErrTaskModeInvalid) || errors.Is(err, db.ErrCoverageProfileInvalid) {
@@ -2621,7 +2690,14 @@ func (s *Server) taskScopeList(w http.ResponseWriter, r *http.Request) {
 	if grants == nil {
 		grants = []db.ScopeEgress{}
 	}
-	writeJSON(w, 200, map[string]any{"scope": rows, "egress": grants})
+	// auto_approve tells the operator UI whether an unapproved row is really
+	// pending: with scope auto-approve on (the default) every declared row is
+	// already in the egress allowlist, so the approval banner must not ask.
+	writeJSON(w, 200, map[string]any{
+		"scope":        rows,
+		"egress":       grants,
+		"auto_approve": s.m.PG().ScopeAutoApprove(),
+	})
 }
 
 func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
@@ -5254,14 +5330,67 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	md := report.Markdown(report.Input{
+	in := report.Input{
 		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
 		AssetCounts: counts, Findings: findings, Coverage: ledger,
 		Quality: quality,
-	})
+		// What the engagement obtained: loot by kind, footholds, reachability and
+		// access-control coverage. Nil when the task never reached that layer, so
+		// a pure-web report is unchanged.
+		Campaign: campaignReportData(s.m.pg, taskID),
+	}
+	// format=html returns the same report as one self-contained page: the HTML is
+	// rendered from the Markdown, so the two deliverables can never disagree.
+	// Everything else keeps the historical Markdown contract byte for byte.
+	if strings.EqualFold(r.URL.Query().Get("format"), "html") {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte(report.HTML(in)))
+		return
+	}
+	// format=docx is the same Markdown rendered as Word, for the deliverable a
+	// client actually opens.
+	if strings.EqualFold(r.URL.Query().Get("format"), "docx") {
+		doc, err := report.Docx(in)
+		if err != nil {
+			log.Printf("[report] task=%s docx: %v", t.ID, err)
+			writeErr(w, 500, "report unavailable: the Word export failed, retry")
+			return
+		}
+		name := fmt.Sprintf("report-%s.docx", time.Now().Format("20060102-1504"))
+		w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+		w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+		w.Header().Set("Content-Length", strconv.Itoa(len(doc)))
+		w.WriteHeader(200)
+		_, _ = w.Write(doc)
+		return
+	}
+	// format=pdf is the same Markdown as a PDF. The report package embeds a
+	// subsetted Unicode font, so a report written in Chinese reads the same in the
+	// file a client prints, and the export needs no browser or font installed.
+	if strings.EqualFold(r.URL.Query().Get("format"), "pdf") {
+		doc, err := report.PDF(in)
+		if err != nil {
+			log.Printf("[report] task=%s pdf: %v", t.ID, err)
+			if errors.Is(err, report.ErrNoPDFFont) {
+				// No retry fixes a missing font, so the message has to say what does.
+				writeErr(w, 503, err.Error())
+				return
+			}
+			writeErr(w, 500, "report unavailable: the PDF export failed, retry")
+			return
+		}
+		name := fmt.Sprintf("report-%s.pdf", time.Now().Format("20060102-1504"))
+		w.Header().Set("Content-Type", "application/pdf")
+		w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+		w.Header().Set("Content-Length", strconv.Itoa(len(doc)))
+		w.WriteHeader(200)
+		_, _ = w.Write(doc)
+		return
+	}
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.WriteHeader(200)
-	_, _ = w.Write([]byte(md))
+	_, _ = w.Write([]byte(report.Markdown(in)))
 }
 
 func (s *Server) getAudit(w http.ResponseWriter, r *http.Request) {

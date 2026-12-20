@@ -399,6 +399,9 @@ func TestRecordCoverageValidatesAutoSummaryGeneratedEvidencePG(t *testing.T) {
 	ts := NewToolSet(exp, "worker-1")
 	ts.SetTaskID(task.ID)
 	ts.SetAssetStore(d.Assets(), d.Companies())
+	ts.SetWorkBase(t.TempDir())
+	srv := testWordlistTarget(t)
+	run := runWordlistArtifactForTest(t, ts, srv.URL, 60)
 
 	const (
 		missingID = "1700000009-9999"
@@ -420,17 +423,17 @@ func TestRecordCoverageValidatesAutoSummaryGeneratedEvidencePG(t *testing.T) {
 
 	makePayload := func(trafficID string) string {
 		return fmt.Sprintf(`{
-			"surface": "https://app.example.test",
+			"surface": %q,
 			"risk_area": "route_discovery",
 			"outcome": "no_issue_found",
 			"discovery_artifact": {
-				"wordlist_run": {"wordlist": "skills/api-recon/wordlists/api.txt", "entries_tested": 60, "discovered": ["/api"]},
+				"wordlist_run": {"wordlist": %q, "entries_tested": %d, "run_id": %q, "artifact_path": %q, "discovered": ["/api"]},
 				"nested_paths": ["/api/v1/health"],
 				"parameters_tested": ["id", "filter"],
 				"method_matrix": ["GET /api: 404 (%s)"],
 				"static_docs_js_reviewed": ["app.js"]
 			}
-		}`, trafficID)
+		}`, srv.URL, run.Wordlist, run.EntriesTested, run.RunID, run.ArtifactPath, trafficID)
 	}
 
 	// Nonexistent traffic ID introduced only through DiscoveryArtifact.CompactSummary().

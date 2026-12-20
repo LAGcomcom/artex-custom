@@ -172,7 +172,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       arp-scan arping fping iproute2 netdiscover net-tools nfs-common \
       python3-impacket python3-paramiko python3-scapy rpcbind sqlite3 xxd \
       hashcat hydra john ncrack openssh-client ssh-audit sshpass \
+      fonts-dejavu-core fonts-wqy-zenhei \
     && rm -rf /var/lib/apt/lists/*
+# The PDF report embeds a Unicode font from the host: DejaVu covers Latin, WenQuanYi
+# covers the Chinese a report is usually written in, and both are on the search list
+# report.pdfFontCandidates walks. Without them ?format=pdf answers 503 and tells the
+# operator to set ARTEX_PDF_FONT.
 # Python packages needed by agent-generated scripts
 RUN pip install --no-cache-dir --break-system-packages \
       requests==2.32.3 \

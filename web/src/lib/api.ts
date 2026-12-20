@@ -19,11 +19,24 @@ import type {
   AgentTrigger,
   ArchiveBatchItem,
   Asset,
+  AssetCollection,
   AssetInterceptRule,
   AssetInterceptRuleInput,
+  AttackPathView,
+  AttackStateOverview,
   Audit,
   BatchCategoryItem,
   BatchControlItem,
+  CampaignArsenalHit,
+  CampaignAuthzCell,
+  CampaignAuthzSummary,
+  CampaignEvidence,
+  CampaignIdentity,
+  CampaignLoot,
+  CampaignPivot,
+  CampaignSession,
+  CampaignTopology,
+  CampaignWebshell,
   ChatAttachment,
   ChatBridge,
   ChatBridgeIdentity,
@@ -56,6 +69,9 @@ import type {
   FindingsPage,
   FindingTraffic,
   FindingTrafficDetail,
+  FofaRow,
+  FofaStatus,
+  FofaSyncResult,
   FrontierKey,
   IntentAsset,
   InterceptApprovalFilter,
@@ -113,6 +129,7 @@ import type {
   TaskGoal,
   TaskLLMResolutions,
   TaskNode,
+  TaskPhaseOverview,
   TaskScopeRow,
   TaskTemplate,
   TokenTotal,
@@ -250,9 +267,27 @@ const patch = <T>(p: string, body?: unknown) =>
 const del = <T>(p: string, body?: unknown) =>
   http<T>(p, { method: "DELETE", body: body ? JSON.stringify(body) : undefined });
 
+// escapeHTMLText makes arbitrary text safe to drop inside a <pre>: the demo
+// report must stay a document, not become markup.
+const escapeHTMLText = (s: string) => s.replace(/[&<>]/g, (c) => (c === "&" ? "&amp;" : c === "<" ? "&lt;" : "&gt;"));
+
 // Go serializes nil slices as JSON null — coerce to [].
 const arr = <T>(x: T[] | null | undefined): T[] => x ?? [];
 const tq = (task?: string, sep: "?" | "&" = "?") => (task ? `${sep}task=${encodeURIComponent(task)}` : "");
+
+// campaignURL builds a campaign endpoint's query string. tq() alone cannot be
+// concatenated with further parameters: with no task it emits nothing, and
+// "/campaign/loot" + "&kind=ntlm" would be a malformed path. Empty values are
+// dropped so a default filter never appears in the URL.
+const campaignURL = (path: string, task?: string, params: Record<string, string | undefined> = {}) => {
+  const q = new URLSearchParams();
+  if (task) q.set("task", task);
+  for (const [k, v] of Object.entries(params)) {
+    if (v) q.set(k, v);
+  }
+  const s = q.toString();
+  return s ? `${path}?${s}` : path;
+};
 
 // findingFilterParams serializes the findings page filters into a query string. List /
 // groups / asset tree / export all share this one copy; add new filters only here (the backend parses only this one too).
@@ -436,6 +471,7 @@ export const api = {
     llmRotate?: boolean;
     sourceTaskIds?: string[];
     companyIds?: number[];
+    collectionIds?: number[];
     timeoutSeconds?: number;
     seedFirstIntent?: boolean;
     planHeartbeatSeconds?: number;
@@ -456,7 +492,8 @@ export const api = {
       llm_rotate: input.llmRotate ?? false,
       source_task_ids: input.sourceTaskIds ?? [],
       company_ids: input.companyIds ?? [],
-      timeout_seconds: input.timeoutSeconds ?? 0,
+      collection_ids: input.collectionIds ?? [],
+      timeout_seconds: input.timeoutSeconds ?? 86400,
       seed_first_intent: input.seedFirstIntent ?? false,
       plan_heartbeat_seconds: input.planHeartbeatSeconds ?? 0, // 0 = the backend normalizes to the default 600 (10min)
       coverage_enabled: input.coverageEnabled ?? true, // on by default; false disables the asset coverage feature
@@ -652,7 +689,8 @@ export const api = {
     post<{ ok: boolean; enabled: boolean }>(`/tasks/${id}/intercept-rules/${ruleId}/toggle`, { enabled }),
 
   // Test scope list of this task (including scopes inherited from source tasks).
-  taskScope: (id: string) => get<{ scope: TaskScopeRow[]; egress: TaskEgressGrant[] }>(`/tasks/${id}/scope`),
+  taskScope: (id: string) =>
+    get<{ scope: TaskScopeRow[]; egress: TaskEgressGrant[]; auto_approve?: boolean }>(`/tasks/${id}/scope`),
   // Enforced sandbox egress allowlist + recent proxy decisions of this task (degraded reads stay 200).
   taskEgress: (id: string) => get<TaskEgressView>(`/tasks/${id}/egress`),
   // World model status, counters, calibration and latest surprises of this task (read-only, always 200).
@@ -1295,6 +1333,134 @@ export const api = {
     if (!r.ok) throw new Error(t("Report failed: {error}", { error: r.status }));
     return r.text();
   },
+  // ---- campaign layer (read-only) ----
+  // What the engagement obtained: material, footholds, reachability and
+  // access-control coverage. Values are redacted unless reveal is set, so a list
+  // view never pulls a hash or a bind password into the page.
+  campaignLoot: (task?: string, opts: { kind?: string; host?: string; reveal?: boolean } = {}) =>
+    get<{ count: number; loot: CampaignLoot[]; revealed: boolean }>(
+      campaignURL("/campaign/loot", task, {
+        kind: opts.kind !== "all" ? opts.kind : "",
+        host: opts.host,
+        reveal: opts.reveal ? "1" : "",
+      }),
+    ).then((r) => ({ count: r.count, loot: arr(r.loot), revealed: !!r.revealed })),
+  campaignSessions: (task?: string, status = "all") =>
+    get<{ count: number; sessions: CampaignSession[] }>(
+      campaignURL("/campaign/sessions", task, { status: status !== "all" ? status : "" }),
+    ).then((r) => ({ count: r.count, sessions: arr(r.sessions) })),
+  campaignPivots: (task?: string, opts: { status?: string; reveal?: boolean } = {}) =>
+    get<{ count: number; pivots: CampaignPivot[]; revealed: boolean }>(
+      campaignURL("/campaign/pivots", task, {
+        status: opts.status !== "all" ? opts.status : "",
+        reveal: opts.reveal ? "1" : "",
+      }),
+    ).then((r) => ({ count: r.count, pivots: arr(r.pivots), revealed: !!r.revealed })),
+  campaignWebshells: (task?: string, opts: { status?: string; reveal?: boolean } = {}) =>
+    get<{ count: number; webshells: CampaignWebshell[]; revealed: boolean }>(
+      campaignURL("/campaign/webshells", task, {
+        status: opts.status && opts.status !== "all" ? opts.status : "",
+        reveal: opts.reveal ? "1" : "",
+      }),
+    ).then((r) => ({ count: r.count, webshells: arr(r.webshells), revealed: !!r.revealed })),
+  // The operator records a liveness verdict they established by opening the URL
+  // themselves; it is the only campaign write the console offers.
+  // The payload history: what this task tried and how it went. The summary is the
+  // three-cell count the view renders, so the client never derives it from a page
+  // of rows.
+  campaignArsenal: (task?: string, opts: { result?: string } = {}) =>
+    get<{ count: number; hits: CampaignArsenalHit[]; summary: Record<string, number> }>(
+      campaignURL("/campaign/arsenal", task, {
+        result: opts.result && opts.result !== "all" ? opts.result : "",
+      }),
+    ).then((r) => ({ count: r.count ?? 0, hits: arr(r.hits), summary: r.summary ?? {} })),
+  // The protocol list the database CHECK enforces, so the filter cannot drift
+  // from the backend enum again (it used to be a hardcoded http/tcp/udp list).
+  campaignEvidenceKinds: (task?: string) =>
+    get<{ kinds: string[] }>(campaignURL("/campaign/evidence/kinds", task)).then((r) => arr(r.kinds)),
+
+  campaignWebshellStatus: (id: number, task: string | undefined, status: string, notes = "") =>
+    post<{ ok: boolean }>(campaignURL(`/campaign/webshells/${id}/status`, task), { status, notes }),
+  campaignTopology: (task?: string) =>
+    get<CampaignTopology>(campaignURL("/campaign/topology", task)).then((r) => ({
+      nodes: arr(r.nodes),
+      edges: arr(r.edges),
+      count: r.count ?? { sessions: 0, pivots: 0, loot: 0, webshells: 0 },
+    })),
+  campaignAuthz: (task?: string, opts: { verdict?: string; urlLike?: string } = {}) =>
+    get<{ count: number; cells: CampaignAuthzCell[]; summary?: CampaignAuthzSummary }>(
+      campaignURL("/campaign/authz", task, {
+        verdict: opts.verdict !== "all" ? opts.verdict : "",
+        url_like: opts.urlLike,
+      }),
+    ).then((r) => ({ count: r.count, cells: arr(r.cells), summary: r.summary })),
+  campaignEvidence: (task?: string, opts: { proto?: string; reveal?: boolean } = {}) =>
+    get<{ count: number; evidence: CampaignEvidence[]; revealed: boolean }>(
+      campaignURL("/campaign/evidence", task, {
+        proto: opts.proto !== "all" ? opts.proto : "",
+        reveal: opts.reveal ? "1" : "",
+      }),
+    ).then((r) => ({ count: r.count, evidence: arr(r.evidence), revealed: !!r.revealed })),
+  // ---- campaign state (read-only) ----
+  // The parts of the campaign layer the console could not read: the third graph
+  // (what we own), the persisted paths with readiness already judged, the
+  // six-stage spine, and the named HTTP identities. Identities redact their
+  // material unless reveal is set, like loot.
+  campaignState: (task?: string) =>
+    get<AttackStateOverview>(campaignURL("/campaign/state", task)).then((r) => ({
+      task_id: r.task_id,
+      entities: arr(r.entities),
+      edges: arr(r.edges),
+      counts: r.counts ?? {},
+    })),
+  campaignPaths: (task?: string) =>
+    get<{ count: number; paths: AttackPathView[] }>(campaignURL("/campaign/paths", task)).then((r) => ({
+      count: r.count ?? 0,
+      paths: arr(r.paths),
+    })),
+  campaignPhase: (task?: string) =>
+    get<TaskPhaseOverview>(campaignURL("/campaign/phase", task)).then((r) => ({
+      phases: arr(r.phases),
+      current: r.current ?? "",
+      order: r.order,
+    })),
+  campaignIdentities: (task?: string, reveal = false) =>
+    get<{ count: number; identities: CampaignIdentity[]; revealed: boolean }>(
+      campaignURL("/campaign/identities", task, { reveal: reveal ? "1" : "" }),
+    ).then((r) => ({ count: r.count, identities: arr(r.identities), revealed: !!r.revealed })),
+  // reportHTML returns the same report as one self-contained page. The backend
+  // renders it from the Markdown, so the two deliverables never disagree.
+  reportHTML: async (task?: string) => {
+    // The demo has no backend renderer, so the mock returns the canned report as
+    // the same kind of document the real one produces rather than Markdown in a
+    // .html file.
+    if (MOCK)
+      return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>ARTEX report (demo)</title></head><body><pre>${escapeHTMLText(mockReport(task))}</pre></body></html>`;
+    const r = await apiFetch(`/report?format=html${task ? `&task=${encodeURIComponent(task)}` : ""}`);
+    if (!r.ok) throw new Error(t("Report failed: {error}", { error: r.status }));
+    return r.text();
+  },
+  // reportDocx returns the same report as a Word package. The backend renders it
+  // from the same Markdown as the HTML export, so the two files cannot disagree.
+  reportDocx: async (task?: string): Promise<Blob> => {
+    if (MOCK) return new Blob([mockReport(task)], { type: "text/plain;charset=utf-8" });
+    const r = await apiFetch(`/report?format=docx${task ? `&task=${encodeURIComponent(task)}` : ""}`);
+    if (!r.ok) throw new Error(t("Report failed: {error}", { error: r.status }));
+    return r.blob();
+  },
+  // reportPDF returns the same report as a PDF. The backend embeds a subsetted
+  // Unicode font, so a report written in Chinese reads the same in the file a
+  // client prints; a font-less installation answers with its own message, which
+  // this passes through instead of reducing it to a status code.
+  reportPDF: async (task?: string): Promise<Blob> => {
+    if (MOCK) return new Blob([mockReport(task)], { type: "text/plain;charset=utf-8" });
+    const r = await apiFetch(`/report?format=pdf${task ? `&task=${encodeURIComponent(task)}` : ""}`);
+    if (!r.ok) {
+      const body = (await r.json().catch(() => null)) as { error?: string } | null;
+      throw new Error(body?.error || t("Report failed: {error}", { error: r.status }));
+    }
+    return r.blob();
+  },
   chatMentions: (kind: string, query: string, signal?: AbortSignal, cursor = "") =>
     http<{ items: ChatMention[]; next_cursor?: string }>(
       `/chat/mentions?${new URLSearchParams({ kind, q: query, cursor })}`,
@@ -1594,6 +1760,18 @@ export const api = {
       warnings: string[] | null;
       errors: string[] | null;
     }>("/sync/scopesentry/sync", body),
+
+  // ---- asset sync (FOFA data source + asset collections) ----
+  fofaStatus: () => get<FofaStatus>("/sync/fofa/status"),
+  fofaDatasource: (body: { email?: string; key?: string }) =>
+    post<{ configured: boolean; email: string; key_hint: string }>("/sync/fofa/datasource", body),
+  fofaQuery: (body: { query: string; size?: number }) =>
+    post<{ total: number; mode: string; rows: FofaRow[] }>("/sync/fofa/query", body),
+  fofaSync: (body: { query: string; size?: number; collection_name?: string; page_size?: number }) =>
+    post<FofaSyncResult>("/sync/fofa/sync", body),
+  collections: () => get<{ collections: AssetCollection[] }>("/collections").then((r) => arr(r.collections)),
+  deleteCollection: (id: number, force = false) =>
+    del<{ deleted: boolean; task_refs: number }>(`/collections/${id}${force ? "?force=1" : ""}`),
 
   // ---- skills (file system) ----
   skills: () => get<{ skills: SkillItem[] }>("/skills").then((r) => arr(r.skills)),

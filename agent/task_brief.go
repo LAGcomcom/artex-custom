@@ -25,8 +25,13 @@ type TaskBrief struct {
 	OpenHypotheses        []map[string]any        `json:"open_hypotheses"`
 	CapabilitiesHeld      []map[string]any        `json:"capabilities_held"`
 	CapabilitiesRequired  []map[string]any        `json:"capabilities_required"`
-	LastFacts             []map[string]any        `json:"last_facts"`
-	LastFindings          []map[string]any        `json:"last_findings"`
+	AttackState           map[string]any          `json:"attack_state,omitempty"`
+	AttackPaths           []map[string]any        `json:"attack_paths,omitempty"`
+	// Campaign is the execution detail behind AttackState's keys: loot held,
+	// open sessions, active pivots and authorization-matrix coverage.
+	Campaign     map[string]any   `json:"campaign,omitempty"`
+	LastFacts    []map[string]any `json:"last_facts"`
+	LastFindings []map[string]any `json:"last_findings"`
 }
 
 const taskBriefRecentCap = 5
@@ -105,6 +110,15 @@ func (t *ToolSet) taskBriefData(ctx context.Context) TaskBrief {
 	if openHyp, _ := t.hypothesisOverview(); len(openHyp) > 0 {
 		brief.OpenHypotheses = openHyp
 	}
+	if st := t.attackStateOverview(ctx); st != nil {
+		brief.AttackState = st
+	}
+	if paths := t.attackPathOverview(ctx); len(paths) > 0 {
+		brief.AttackPaths = paths
+	}
+	if campaign := t.campaignOverview(ctx); len(campaign) > 0 {
+		brief.Campaign = campaign
+	}
 	if heldCap, reqCap, _ := t.capabilityOverview(); len(heldCap) > 0 || len(reqCap) > 0 {
 		if len(heldCap) > 0 {
 			brief.CapabilitiesHeld = heldCap
@@ -174,6 +188,9 @@ func renderWorkerTaskBrief(brief TaskBrief, env dataEnvelope) string {
 		"open_hypotheses":          brief.OpenHypotheses,
 		"capabilities_held":        brief.CapabilitiesHeld,
 		"capabilities_required":    brief.CapabilitiesRequired,
+		"attack_state":             brief.AttackState,
+		"attack_paths":             brief.AttackPaths,
+		"campaign":                 brief.Campaign,
 		"last_facts":               brief.LastFacts,
 		"last_findings":            brief.LastFindings,
 	}

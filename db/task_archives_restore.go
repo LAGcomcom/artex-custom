@@ -134,6 +134,34 @@ WHERE relation.source_task_id=$1 LIMIT 1`, taskID).Scan(&dependent)
 	if _, err := tx.Exec(`DELETE FROM side_question_sessions WHERE task_id=$1`, taskID); err != nil {
 		return err
 	}
+	// Campaign rows move into the package too (format 4). Delete children before
+	// parents so no FK cascade silently widens the delete.
+	for _, statement := range []string{
+		`DELETE FROM finding_protocol_bindings WHERE evidence_id IN (SELECT id FROM task_protocol_evidence WHERE task_id=$1)`,
+		`DELETE FROM task_attack_steps WHERE path_id IN (SELECT id FROM task_attack_paths WHERE task_id=$1)`,
+		`DELETE FROM task_attack_edges WHERE task_id=$1`,
+		`DELETE FROM task_pivots WHERE task_id=$1`,
+		`DELETE FROM task_sessions WHERE task_id=$1`,
+		`DELETE FROM task_loot WHERE task_id=$1`,
+		`DELETE FROM task_attack_paths WHERE task_id=$1`,
+		`DELETE FROM task_attack_entities WHERE task_id=$1`,
+		`DELETE FROM task_protocol_evidence WHERE task_id=$1`,
+		`DELETE FROM task_credentials WHERE task_id=$1`,
+		`DELETE FROM task_authz_matrix WHERE task_id=$1`,
+		`DELETE FROM task_http_identities WHERE task_id=$1`,
+		`DELETE FROM task_webshells WHERE task_id=$1`,
+		`DELETE FROM task_arsenal_hits WHERE task_id=$1`,
+		`DELETE FROM task_chain_vars WHERE task_id=$1`,
+		`DELETE FROM task_phases WHERE task_id=$1`,
+	} {
+		if _, err := tx.Exec(statement, taskID); err != nil {
+			return err
+		}
+	}
+	// task_plan_todos is keyed by the exploration, so it takes its own argument.
+	if _, err := tx.Exec(`DELETE FROM task_plan_todos WHERE exploration_id=$1`, expID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM findings WHERE task_id=$1`, taskID); err != nil {
 		return err
 	}
@@ -249,6 +277,11 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 	}
 	if state != Restoring || taskID != snapshot.TaskID || expID != snapshot.ExplorationID {
 		return nil, fmt.Errorf("%w: restore snapshot identity/state mismatch", ErrTaskArchiveState)
+	}
+	// A package sealed under another key would restore ciphertext that no read
+	// can open. Check the manifest before any row is inserted or replaced.
+	if err := checkArchiveSecretKey(snapshot); err != nil {
+		return nil, err
 	}
 	warnings := []string{}
 	assetMap, assetWarnings, err := restoreArchiveAssets(tx, taskID, snapshot.Tables["assets"])
@@ -368,6 +401,21 @@ FROM task_archives a WHERE a.id=$1 AND a.task_id=s.task_id AND a.aggregate_stats
 			return nil, fmt.Errorf("restore %s: %w", table, err)
 		}
 	}
+	// task_phases is seeded when the task is created and is archived with the
+	// task, so the restored set replaces the seed: an INSERT alone collides on
+	// (task_id, phase) and would fail the whole restore.
+	if _, err := tx.Exec(`DELETE FROM task_phases WHERE task_id=$1`, taskID); err != nil {
+		return nil, fmt.Errorf("restore task_phases: %w", err)
+	}
+	// Campaign tables. Entities point at restored assets and evidence nodes, so
+	// this block runs after the asset remap and after the graph rows.
+	for _, group := range [][]string{campaignArchiveTables, campaignFindingTables, campaignTailTables} {
+		restored, err := restoreCampaignTables(tx, snapshot, remappedTables, group)
+		if err != nil {
+			return nil, err
+		}
+		warnings = append(warnings, restored...)
+	}
 	if err := restoreFindingTrafficTx(tx, snapshot); err != nil {
 		return nil, fmt.Errorf("restore finding traffic: %w", err)
 	}
@@ -397,6 +445,63 @@ FROM task_archives a WHERE a.id=$1 AND a.task_id=s.task_id AND a.aggregate_stats
 		return nil, err
 	}
 	return warnings, tx.Commit()
+}
+
+// archiveSecretValue returns the sealed value a secret column holds in one
+// archived row. JSON columns carry the envelope object; text columns the
+// enc:v1: string itself. A plaintext or empty value is not sealed and is skipped.
+func archiveSecretValue(c secretColumn, row map[string]any) (string, bool) {
+	value, ok := row[c.col]
+	if !ok || value == nil {
+		return "", false
+	}
+	if c.json {
+		raw, err := json.Marshal(value)
+		if err != nil || !isSealed(c, string(raw)) {
+			return "", false
+		}
+		return string(raw), true
+	}
+	text, ok := value.(string)
+	if !ok || !isSealed(c, text) {
+		return "", false
+	}
+	return text, true
+}
+
+// checkArchiveSecretKey rejects an archive whose sealed values cannot be opened
+// with the active secret key. A manifest that records its key id is compared
+// directly. An older manifest without the field is probed with its first sealed
+// value: if the active key cannot open it, every restored secret would be
+// unreadable ciphertext. An archive with no sealed values is always restorable.
+func checkArchiveSecretKey(snapshot *TaskArchiveSnapshot) error {
+	if id := snapshot.SecretKeyID; id != "" {
+		if id != SecretKeyID() {
+			return ErrTaskArchiveSecretKeyMismatch
+		}
+		return nil
+	}
+	for _, c := range secretColumns {
+		raw, ok := snapshot.Tables[c.table]
+		if !ok || len(raw) == 0 {
+			continue
+		}
+		rows, err := decodeArchiveRows(raw)
+		if err != nil {
+			return fmt.Errorf("archive %s: %w", c.table, err)
+		}
+		for _, row := range rows {
+			value, sealed := archiveSecretValue(c, row)
+			if !sealed {
+				continue
+			}
+			if _, err := openSecret(c, value); err != nil {
+				return ErrTaskArchiveSecretKeyMismatch
+			}
+			return nil
+		}
+	}
+	return nil
 }
 
 func restoreExplorationStub(tx *sql.Tx, raw json.RawMessage, expID int64) error {
@@ -466,6 +571,17 @@ var archiveDefaults = map[string]map[string]string{
 	"side_question_sessions": {"memory": `{}`},
 	"side_question_requests": {"context_info": `{}`},
 	"findings":               {"report_state": `"none"`},
+	// Campaign tables: a row archived before a column existed must land on the
+	// column default instead of NULL, which a NOT NULL column would reject.
+	"task_phases":            {"gate": `{}`, "evidence": `[]`, "skip_reason": `""`},
+	"task_attack_entities":   {"props": `{}`, "confidence": `"observed"`},
+	"task_attack_edges":      {"props": `{}`, "confidence": `"observed"`},
+	"task_attack_paths":      {"confidence": `"inferred"`, "notes": `""`},
+	"task_attack_steps":      {"preconditions": `[]`, "effects": `[]`, "notes": `""`},
+	"task_protocol_evidence": {"notes": `""`, "transcript_hash": `""`},
+	"task_loot":              {"note": `""`, "usable_for": `""`},
+	"task_sessions":          {"notes": `""`},
+	"task_pivots":            {"notes": `""`},
 }
 
 // fillArchiveDefaults restores the default of a column an older archive
@@ -499,6 +615,13 @@ func insertArchiveRows(tx *sql.Tx, table string, raw json.RawMessage) error {
 		"task_constraints": true, "activity": true, "task_asset_links": true, "findings": true,
 		"llm_records": true, "llm_usage": true, "skill_usage": true, "tool_usage": true,
 		"side_question_sessions": true, "side_question_requests": true,
+		// Campaign tables (format 4).
+		"task_plan_todos": true, "task_phases": true, "task_credentials": true,
+		"task_attack_entities": true, "task_attack_edges": true, "task_attack_paths": true,
+		"task_attack_steps": true, "task_loot": true, "task_sessions": true, "task_pivots": true,
+		"task_protocol_evidence": true, "finding_protocol_bindings": true,
+		"task_authz_matrix": true, "task_http_identities": true, "task_webshells": true,
+		"task_arsenal_hits": true, "task_chain_vars": true,
 	}
 	if !allowed[table] {
 		return fmt.Errorf("archive restore table %q is not allowed", table)
@@ -538,6 +661,63 @@ func insertArchiveJSONSequenceRows(tx *sql.Tx, table string, reader io.Reader) (
 		count++
 	}
 	return count, nil
+}
+
+// campaignArchiveTables are the task-owned campaign tables a format-4 package
+// carries, in the order their foreign keys require: the exploration and task
+// stubs exist by now, entities precede edges, paths precede steps, loot precedes
+// sessions precedes pivots, and credentials precede every credential_id.
+var campaignArchiveTables = []string{
+	"task_plan_todos", "task_phases", "task_credentials",
+	"task_attack_entities", "task_attack_edges",
+	"task_attack_paths", "task_attack_steps",
+	"task_loot", "task_sessions", "task_pivots",
+}
+
+// campaignFindingTables hang off findings and task_protocol_evidence.
+var campaignFindingTables = []string{"task_protocol_evidence", "finding_protocol_bindings"}
+
+// campaignTailTables have no dependants.
+var campaignTailTables = []string{
+	"task_authz_matrix", "task_http_identities", "task_webshells", "task_arsenal_hits", "task_chain_vars",
+}
+
+// restoreCampaignTables inserts one group of campaign tables. A package written
+// before the group existed (format 3) simply does not carry it: the tables are
+// skipped with a warning instead of failing the whole restore. A package that
+// carries the rows without the manifest count (or the reverse) is corrupt and
+// is rejected.
+func restoreCampaignTables(
+	tx *sql.Tx,
+	snapshot *TaskArchiveSnapshot,
+	tables map[string]json.RawMessage,
+	group []string,
+) ([]string, error) {
+	warnings := []string{}
+	for _, table := range group {
+		raw, present := tables[table]
+		// The asset-remap pass writes a JSON null for a table it was handed as
+		// absent. That is still "not in this archive": treat a null payload exactly
+		// like a missing key, or a legacy package looks corrupt.
+		if trimmed := bytes.TrimSpace(raw); len(trimmed) == 0 || string(trimmed) == "null" {
+			present = false
+		}
+		count, counted := snapshot.DataCounts[table]
+		if !present && !counted {
+			warnings = append(warnings, fmt.Sprintf("%s is not in this archive (format %d); skipped", table, snapshot.FormatVersion))
+			continue
+		}
+		if present != counted {
+			return nil, fmt.Errorf("%w: incomplete %s", ErrTaskArchiveFormatMismatch, table)
+		}
+		if count == 0 {
+			continue
+		}
+		if err := insertArchiveRows(tx, table, raw); err != nil {
+			return nil, fmt.Errorf("restore %s: %w", table, err)
+		}
+	}
+	return warnings, nil
 }
 
 func restoreArchiveAssets(tx *sql.Tx, taskID int64, raw json.RawMessage) (map[int64]int64, []string, error) {
@@ -665,7 +845,7 @@ func findArchiveAssetNaturalID(tx *sql.Tx, row map[string]any) (int64, bool, err
 func remapArchiveAssetReferences(tables map[string]json.RawMessage, mapping map[int64]int64) (map[string]json.RawMessage, error) {
 	out := make(map[string]json.RawMessage, len(tables))
 	maps.Copy(out, tables)
-	for _, table := range []string{"exploration_anchors", "task_asset_links"} {
+	for _, table := range []string{"exploration_anchors", "task_asset_links", "task_attack_entities"} {
 		rows, err := decodeArchiveRows(tables[table])
 		if err != nil {
 			return nil, err
@@ -741,6 +921,18 @@ func restoreTaskScopes(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
 		if companyID, ok := jsonInt64(row["company_id"]); ok && companyID > 0 && !rowExists(tx, "companies", companyID) {
 			warnings = append(warnings, fmt.Sprintf("company %d has been deleted; associated scope skipped", companyID))
 			continue
+		}
+		// A collection row is a reference to a live set, and the FK would fail if
+		// it has since been deleted. Skip it like a dead company and SAY SO: the
+		// restored task's coverage is computed from its own frozen
+		// task_asset_links snapshot, so a silently dropped row would not lose that
+		// denominator — but the operator must still learn that the link is gone.
+		if kind, _ := row["kind"].(string); kind == "collection" {
+			collectionID, ok := jsonInt64(row["collection_id"])
+			if !ok || collectionID <= 0 || !rowExists(tx, "asset_collections", collectionID) {
+				warnings = append(warnings, fmt.Sprintf("collection %d has been deleted; its scope row was skipped", collectionID))
+				continue
+			}
 		}
 		if _, ok := row["approved_by_operator"]; !ok {
 			row["approved_by_operator"] = false

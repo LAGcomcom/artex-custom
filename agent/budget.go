@@ -27,14 +27,20 @@ import (
 const Unlimited int64 = math.MaxInt64
 
 const (
-	BudgetMarginPercent          = 5      // wrap-up reserve = max(5% of the task budget, floor)
-	BudgetMarginMinTokens        = 20_000 // token floor of the reserve
-	BudgetMarginMinTurns         = 2      // turn floor of the reserve
-	DefaultWorkerEstimateTokens  = 50_000 // one worker run, until a worker of this task finished
-	DefaultWorkerEstimateTurns   = 10
-	DefaultPlannerEstimateTokens = 10_000 // one planner round, until a normal planner round finishes
-	DefaultPlannerEstimateTurns  = 2
-	BudgetWrapupMaxTurns         = 4 // upper bound on turns in a forced budget wrap-up planner round
+	// Default budgets are on: a task that nobody watches should not be able to
+	// spend forever. They are generous enough for a full day of exploration
+	// (planner rounds plus workers); ARTEX_*_BUDGET_* overrides them and an
+	// explicit 0 disables that dimension.
+	DefaultTaskBudgetTokens      int64 = 20_000_000
+	DefaultIntentBudgetTokens    int64 = 2_000_000
+	BudgetMarginPercent                = 5      // wrap-up reserve = max(5% of the task budget, floor)
+	BudgetMarginMinTokens              = 20_000 // token floor of the reserve
+	BudgetMarginMinTurns               = 2      // turn floor of the reserve
+	DefaultWorkerEstimateTokens        = 50_000 // one worker run, until a worker of this task finished
+	DefaultWorkerEstimateTurns         = 10
+	DefaultPlannerEstimateTokens       = 10_000 // one planner round, until a normal planner round finishes
+	DefaultPlannerEstimateTurns        = 2
+	BudgetWrapupMaxTurns               = 4 // upper bound on turns in a forced budget wrap-up planner round
 )
 
 // ErrTaskBudgetExhausted is returned by a planner provider when the task's
@@ -91,14 +97,25 @@ func addUsage(s Spend, u llm.Usage) Spend {
 }
 
 // BudgetsFromEnv reads ARTEX_TASK_BUDGET_{TOKENS,TURNS} and
-// ARTEX_INTENT_BUDGET_{TOKENS,TURNS}. Unset, 0 or invalid = Unlimited.
+// ARTEX_INTENT_BUDGET_{TOKENS,TURNS}. The token dimensions default to
+// DefaultTaskBudgetTokens / DefaultIntentBudgetTokens; an explicit 0 (or an
+// invalid value) disables that dimension, which keeps "0 = unlimited" working
+// for operators who want the old behaviour. Turns stay unlimited by default:
+// a long task legitimately makes many small model calls.
 func BudgetsFromEnv() (task, intent Budget) {
-	env := func(k string) int64 {
-		n, _ := strconv.ParseInt(strings.TrimSpace(os.Getenv(k)), 10, 64)
+	env := func(k string, def int64) int64 {
+		raw, ok := os.LookupEnv(k)
+		if !ok || strings.TrimSpace(raw) == "" {
+			return def
+		}
+		n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+		if err != nil || n < 0 {
+			return 0
+		}
 		return n
 	}
-	return NewBudget(env("ARTEX_TASK_BUDGET_TOKENS"), env("ARTEX_TASK_BUDGET_TURNS")),
-		NewBudget(env("ARTEX_INTENT_BUDGET_TOKENS"), env("ARTEX_INTENT_BUDGET_TURNS"))
+	return NewBudget(env("ARTEX_TASK_BUDGET_TOKENS", DefaultTaskBudgetTokens), env("ARTEX_TASK_BUDGET_TURNS", 0)),
+		NewBudget(env("ARTEX_INTENT_BUDGET_TOKENS", DefaultIntentBudgetTokens), env("ARTEX_INTENT_BUDGET_TURNS", 0))
 }
 
 // BudgetLedger meters one task. The total is restored from llm_usage when the

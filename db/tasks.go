@@ -118,9 +118,17 @@ const MaxTaskCompanyCount = 32
 
 const taskCompanyAssetSource = "company"
 
+// MaxTaskCollectionCount bounds asset collections attachable as task targets.
+const MaxTaskCollectionCount = 32
+
+const taskCollectionAssetSource = "collection"
+
 var (
 	ErrTaskCompanyIDsInvalid = errors.New("invalid task company ids")
 	ErrTaskCompanyNotFound   = errors.New("task company not found")
+
+	ErrTaskCollectionIDsInvalid = errors.New("invalid task collection ids")
+	ErrTaskCollectionNotFound   = errors.New("task collection not found")
 )
 
 // NormalizeTaskCompanyIDs validates IDs and removes duplicates while retaining
@@ -147,6 +155,30 @@ func NormalizeTaskCompanyIDs(ids []int64) ([]int64, error) {
 	return normalized, nil
 }
 
+// NormalizeTaskCollectionIDs validates IDs and removes duplicates while
+// retaining the operator's first-seen order.
+func NormalizeTaskCollectionIDs(ids []int64) ([]int64, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	seen := make(map[int64]struct{}, min(len(ids), MaxTaskCollectionCount))
+	normalized := make([]int64, 0, min(len(ids), MaxTaskCollectionCount))
+	for _, id := range ids {
+		if id <= 0 {
+			return nil, fmt.Errorf("%w: collection id must be positive", ErrTaskCollectionIDsInvalid)
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		normalized = append(normalized, id)
+		if len(normalized) > MaxTaskCollectionCount {
+			return nil, fmt.Errorf("%w: got more than %d unique collections", ErrTaskCollectionIDsInvalid, MaxTaskCollectionCount)
+		}
+	}
+	return normalized, nil
+}
+
 func normalizeHeartbeat(sec int) int {
 	if sec < MinPlanHeartbeatSeconds {
 		return MinPlanHeartbeatSeconds
@@ -167,10 +199,14 @@ func (d *DB) CreateTask(description, goal string, llmProfileID *int64, timeoutSe
 // TaskCreateOptions contains the task data that must be committed atomically
 // with the task/exploration row.
 type TaskCreateOptions struct {
-	Name                 string // optional task name; empty=unnamed
-	CategoryID           *int64
-	SourceTaskIDs        []int64
-	CompanyIDs           []int64
+	Name          string // optional task name; empty=unnamed
+	CategoryID    *int64
+	SourceTaskIDs []int64
+	CompanyIDs    []int64
+	// CollectionIDs attach frozen asset collections as task targets: one
+	// task_scope row (kind='collection') per collection, plus a snapshot of
+	// their current member assets into the task's test-asset list.
+	CollectionIDs        []int64
 	LLMProfileIDs        []int64
 	TimeoutSeconds       int
 	PlanHeartbeatSeconds int
@@ -192,8 +228,9 @@ type TaskCreateOptions struct {
 	// the ordered-failover semantics.
 	LLMRotate *bool
 	// TargetGate controls the approval gate for asset targets. When nil, it
-	// defaults ON for any task with a scope (CompanyIDs or InterceptRules) and
-	// OFF for unscoped tasks; pass an explicit false pointer to opt out.
+	// defaults ON for any task with a scope (CompanyIDs, CollectionIDs or
+	// InterceptRules) and OFF for unscoped tasks; pass an explicit false pointer
+	// to opt out.
 	TargetGate *bool
 	// Turbo starts the task in Turbo mode. It is explicit: false (default)
 	// leaves every approval request to an operator. TurboChangedBy and
@@ -230,6 +267,11 @@ func (d *DB) CreateTaskWithOptions(description, goal string, opts TaskCreateOpti
 		return nil, err
 	}
 	opts.CompanyIDs = companyIDs
+	collectionIDs, err := NormalizeTaskCollectionIDs(opts.CollectionIDs)
+	if err != nil {
+		return nil, err
+	}
+	opts.CollectionIDs = collectionIDs
 	tx, err := d.Begin()
 	if err != nil {
 		return nil, err
@@ -310,13 +352,16 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		rotate = *opts.LLMRotate
 	}
 	t.LLMRotate = rotate
-	hasScope := len(opts.CompanyIDs) > 0 || len(opts.InterceptRules) > 0
 	targetGateOptOut := false
 	if opts.TargetGate != nil {
 		t.TargetGate = *opts.TargetGate
 		targetGateOptOut = !*opts.TargetGate
 	} else {
-		t.TargetGate = hasScope
+		// Default: no per-target approval gate. The operator's default posture is
+		// "attack flows", so an outbound target is allowed without a click. The
+		// gate stays an explicit opt-in through TargetGate.
+		t.TargetGate = false
+		targetGateOptOut = true
 	}
 	if err := tx.QueryRow(`
 INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, task_mode, coverage_profile, coverage_risk_classes, turbo)
@@ -325,6 +370,11 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 		return nil, err
 	}
 	t.Turbo = opts.Turbo
+	// Seed the six planning phases; recon starts active. Old tasks without rows
+	// are lazily seeded by phase_control, so this is additive.
+	if err := seedTaskPhasesTx(tx, t.ID); err != nil {
+		return nil, err
+	}
 	if t.Turbo {
 		// A task created in Turbo mode records who asked for it, like a switch
 		// made later through the API.
@@ -336,6 +386,9 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 		return nil, err
 	}
 	if err := insertTaskCompanies(tx, t.ID, opts.CompanyIDs, !opts.CompanyScopeByAgent, opts.CompanyScopeCallerID); err != nil {
+		return nil, err
+	}
+	if err := insertTaskCollections(tx, t.ID, opts.CollectionIDs); err != nil {
 		return nil, err
 	}
 	if err := insertTaskLLMProfiles(tx, t.ID, opts.LLMProfileIDs); err != nil {
@@ -450,6 +503,60 @@ SET source=EXCLUDED.source,
 		if err := snapshotCompanyEgress(tx, taskID, grantIDs); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// insertTaskCollections writes a task_scope row (kind='collection') per selected
+// collection and snapshots their current member assets into the task, mirroring
+// insertTaskCompanies but keyed on the explicit asset_collection_members list.
+// A collection is a frozen membership set, not an approval: the rows carry
+// approved_by_operator=false, so they widen coverage and the test-asset list but
+// never the sandbox egress allowlist.
+func insertTaskCollections(tx *sql.Tx, taskID int64, collectionIDs []int64) error {
+	if len(collectionIDs) == 0 {
+		return nil
+	}
+	var inserted int
+	if err := tx.QueryRow(`
+WITH requested(collection_id, position) AS (
+    SELECT collection_id, position
+    FROM unnest($2::bigint[]) WITH ORDINALITY AS requested(collection_id, position)
+), inserted AS (
+    INSERT INTO task_scope(task_id, kind, collection_id, source, reason)
+    SELECT $1, 'collection', c.id, 'manual', 'linked asset collection at task creation'
+    FROM requested
+    JOIN asset_collections c ON c.id=requested.collection_id
+    ORDER BY requested.position
+    RETURNING collection_id
+)
+SELECT count(*) FROM inserted`, taskID, collectionIDs).Scan(&inserted); err != nil {
+		return err
+	}
+	if inserted != len(collectionIDs) {
+		return fmt.Errorf("%w: one or more collections do not exist", ErrTaskCollectionNotFound)
+	}
+	// Snapshot members into assets.task_ids so the test-asset list shows them
+	// (the update fires sync_task_asset_links first; provenance is upserted after).
+	if _, err := tx.Exec(`
+UPDATE assets
+SET task_ids=CASE WHEN $1=ANY(task_ids) THEN task_ids ELSE array_append(task_ids, $1) END
+WHERE id IN (SELECT asset_id FROM asset_collection_members WHERE collection_id=ANY($2::bigint[]))`, taskID, collectionIDs); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+INSERT INTO task_asset_links(task_id, asset_id, source, source_summary)
+SELECT DISTINCT ON (asset.id) $1, asset.id, $3, 'linked asset collection at task creation: ' || c.name
+FROM asset_collection_members m
+JOIN asset_collections c ON c.id=m.collection_id
+JOIN assets asset ON asset.id=m.asset_id
+WHERE m.collection_id=ANY($2::bigint[]) AND $1=ANY(asset.task_ids)
+ORDER BY asset.id, c.id
+ON CONFLICT (task_id, asset_id) DO UPDATE
+SET source=EXCLUDED.source,
+    source_summary=EXCLUDED.source_summary,
+    source_node_id=NULL`, taskID, collectionIDs, taskCollectionAssetSource); err != nil {
+		return err
 	}
 	return nil
 }

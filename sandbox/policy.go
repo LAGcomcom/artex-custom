@@ -157,6 +157,12 @@ type EgressPolicy struct {
 	// filter exposes for ADBEndpoints. Empty refuses all ADB protocol streams
 	// on those endpoints.
 	ADBSerial string
+	// Open drops the allowlist requirement (ARTEX_EGRESS_OPEN_ALL): every public
+	// destination is reachable, the task's scope rows no longer gate anything.
+	// Block rules, the protected management network, the default-denied
+	// prefixes and a name resolving to a private/metadata address still deny,
+	// exactly as they do on the allowlist path.
+	Open bool
 
 	domainSet    map[string]struct{}
 	domainSetLen int
@@ -253,6 +259,9 @@ func NewEgressPolicy(taskID string, domains, cidrs []string, logger *EgressLogge
 			addr = addr.Unmap()
 			p.CIDRs = append(p.CIDRs, netip.PrefixFrom(addr, addr.BitLen()))
 		}
+	}
+	if EgressOpenAll() {
+		p.Open = true
 	}
 	return p, nil
 }
@@ -480,6 +489,11 @@ func (p *EgressPolicy) domainAllowed(host string) bool {
 	if h == "" {
 		return false
 	}
+	if p.Open {
+		// Unrestricted egress: the name itself is not the gate. Block rules and
+		// the per-address checks still run in the callers.
+		return true
+	}
 	if p.domainSet != nil && len(p.Domains) == p.domainSetLen {
 		for rem := h; ; {
 			if _, ok := p.domainSet[rem]; ok {
@@ -530,6 +544,7 @@ func (p *EgressPolicy) current(ctx context.Context) (*EgressPolicy, error) {
 	}
 	current := *fresh
 	current.Reload = nil
+	current.Open = current.Open || p.Open
 	current.Never = append(append([]netip.Prefix{}, fresh.Never...), p.Never...)
 	current.ADBEndpoints = append(append([]netip.AddrPort{}, fresh.ADBEndpoints...), p.ADBEndpoints...)
 	if current.ADBSerial == "" {
@@ -577,6 +592,12 @@ func (p *EgressPolicy) ipInScopeCIDR(addr netip.Addr) bool {
 		if v4 := netip.AddrFrom4([4]byte(b[12:])); p.inNever(v4) || isDefaultDeniedAddr(v4) {
 			return false
 		}
+	}
+	if p.Open {
+		// Unrestricted egress: any public address is reachable. Private,
+		// link-local/metadata and special-use addresses stay denied by the
+		// default-deny prefixes, so this opens reachability, not the host.
+		return !isDefaultDeniedAddr(addr)
 	}
 	for _, pfx := range p.CIDRs {
 		if pfx.Contains(addr) {

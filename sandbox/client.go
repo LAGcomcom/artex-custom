@@ -174,6 +174,18 @@ func (c *Client) Health(ctx context.Context) (HealthResponse, error) {
 	return out, err
 }
 
+// Capabilities calls GET /v1/capabilities: the runner probes its configured
+// worker image (cached by image digest) and returns the runtime capability set.
+func (c *Client) Capabilities(ctx context.Context, refresh bool) (WorkerCapabilities, error) {
+	var out WorkerCapabilities
+	path := "/v1/capabilities"
+	if refresh {
+		path += "?refresh=1"
+	}
+	err := c.doJSON(ctx, http.MethodGet, path, nil, &out)
+	return out, err
+}
+
 // Exec calls POST /v1/tasks/{id}/exec.
 func (c *Client) Exec(ctx context.Context, taskID string, req ExecRequest) (ExecResponse, error) {
 	if err := ValidateTaskID(taskID); err != nil {

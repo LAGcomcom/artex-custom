@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -49,23 +50,67 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 		// the Skill meta-tool or MCP execution tools (it dispatches via spawn_task
 		// and manages skills/MCP through platform tools instead). ---
 		var reg *skill.Registry
+		var skillMetas []agent.SkillMeta
+		var allSkillMetas []agent.SkillMeta
+		var hiddenSkills []string
 		var closers []io.Closer
 		serverTools := map[string][]string{} // server name → its tool names
 		var allNames, globalNames []string
 		globalSet := map[string]bool{}
+		caps := agent.ResolveWorkerCapabilities(ctx)
 		if agentKey != "auto" {
+			// MCP availability is part of the same capability set the skill preflight
+			// checks: an enabled server that is directly visible or referenced by any
+			// visible skill counts as present (its tools may still be deferred).
+			mcpIDs, _ := pg.AgentVisible(a.ID, "mcp")
+			want := idSet(mcpIDs)
+			all, _ := pg.ListMCP()
+			visibleNames := map[string]bool{}
 			if names, _ := pg.AgentSkillNames(a.ID); len(names) > 0 {
-				nameSet := make(map[string]bool, len(names))
 				for _, n := range names {
-					nameSet[n] = true
+					visibleNames[n] = true
 				}
+			}
+			gatedAll := map[string]bool{}
+			if allReg, err := loadSkillsConfined(skillDir); err == nil && allReg != nil {
+				for _, s := range allReg.List() {
+					if s.Dir != "" && visibleNames[filepath.Base(s.Dir)] {
+						for _, srv := range s.MCPs {
+							gatedAll[srv] = true
+						}
+					}
+				}
+			}
+			mcpAvail := map[string]bool{}
+			for _, m := range all {
+				if m.Enabled && (want[m.ID] || gatedAll[m.Name]) {
+					mcpAvail[m.Name] = true
+				}
+			}
+			caps.MCPs = mcpAvail
+			if len(visibleNames) > 0 {
 				if allReg, err := loadSkillsConfined(skillDir); err == nil && allReg != nil {
 					reg = skill.NewRegistry()
 					for _, s := range allReg.List() {
 						// match by directory name (Base of Dir), not by skill display Name
-						if s.Dir != "" && nameSet[filepath.Base(s.Dir)] {
-							reg.Add(s)
+						if s.Dir == "" || !visibleNames[filepath.Base(s.Dir)] {
+							continue
 						}
+						meta, err := agent.LoadSkillMetaFile(s.Dir)
+						if err != nil || meta.Body == "" {
+							meta = agent.SkillMeta{Name: s.Name, Description: s.Description, Body: s.Instructions, Dir: s.Dir}
+						}
+						allSkillMetas = append(allSkillMetas, meta)
+						if ev := agent.EvaluateSkill(meta, caps, ""); !ev.OK {
+							hidden := fmt.Sprintf("%s (%s)", meta.Name, strings.Join(ev.Missing, ", "))
+							hiddenSkills = append(hiddenSkills, hidden)
+							log.Printf("[skill] hidden %s: missing %s", meta.Name, strings.Join(ev.Missing, "; "))
+							continue
+						}
+						meta.Dir = agent.SkillWorkerDir(meta.Dir)
+						s.Dir = meta.Dir
+						reg.Add(s)
+						skillMetas = append(skillMetas, meta)
 					}
 					if len(reg.List()) == 0 {
 						reg = nil
@@ -87,9 +132,6 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 			// OR skill-gated (named in a visible skill's mcps field). Directly-visible
 			// and NOT gated → global (unlocked from session start). Skill-gated →
 			// deferred until that skill is invoked (regardless of direct visibility).
-			mcpIDs, _ := pg.AgentVisible(a.ID, "mcp")
-			want := idSet(mcpIDs)
-			all, _ := pg.ListMCP()
 			for _, m := range all {
 				if !m.Enabled {
 					continue
@@ -196,7 +238,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 			// so the run's task/session ids ride in on the ctx (agent.RunInfo). Read it
 			// once here — this closure is rebuilt per run, so the captured value always
 			// belongs to this run.
-			extra = append(extra, meterSkillTool(reg.Tool(), pg, reg, a.Key, agent.RunInfoFrom(ctx)))
+			extra = append(extra, meterSkillTool(agent.GateSkillTool(reg.Tool(), allSkillMetas, caps), pg, reg, a.Key, agent.RunInfoFrom(ctx)))
 		}
 
 		// host tools (traffic / orchestration / custom) — added to every agent's base;
@@ -235,10 +277,16 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 			}
 		}
 		var skillNames []string
+		var skillRouter *agent.SkillRouter
 		if reg != nil {
 			for _, s := range reg.List() {
 				skillNames = append(skillNames, s.Name)
 			}
+			skillRouter = agent.NewSkillRouter(skillMetas)
+		}
+		skillIndex := agent.SkillIndexBlock(skillNames)
+		if len(hiddenSkills) > 0 {
+			skillIndex += "\n[Skills unavailable in this worker]\n- " + strings.Join(hiddenSkills, "\n- ")
 		}
 		slices.Sort(allNames)
 		slices.Sort(globalNames)
@@ -248,7 +296,8 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 			GlobalNames:              globalNames,
 			Unlock:                   unlock,
 			UnlockSkill:              unlockSkill,
-			SkillIndex:               agent.SkillIndexBlock(skillNames),
+			SkillIndex:               skillIndex,
+			SkillRouter:              skillRouter,
 		}
 		return extra, def, cleanup
 	})

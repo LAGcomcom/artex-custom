@@ -22,8 +22,13 @@ import (
 type TaskScope struct {
 	ID        int64  `json:"id"`
 	TaskID    int64  `json:"task_id"`
-	Kind      string `json:"kind"` // company|root_domain|subdomain|ip|cidr|icp|keyword|app
+	Kind      string `json:"kind"` // company|root_domain|subdomain|ip|cidr|icp|keyword|app|collection
 	CompanyID *int64 `json:"company_id,omitempty"`
+	// CollectionID is set for kind=collection: an explicit asset member list
+	// (asset_collection_members) rather than a scope rule. CollectionName is
+	// resolved for display.
+	CollectionID   *int64 `json:"collection_id,omitempty"`
+	CollectionName string `json:"collection_name,omitempty"`
 	// CompanyName is resolved for kind=company so callers can label a scope row
 	// without a second lookup. Empty when the row is not a company reference.
 	CompanyName        string `json:"company_name,omitempty"`
@@ -115,7 +120,7 @@ ON CONFLICT DO NOTHING`
 		query = `
 INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, source, reason, expanded, approved_by_operator)
 VALUES ($1,$2,$3,$4,$5::cidr,$6,$7,NULLIF($8,''),false,true)
-ON CONFLICT (task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''))
+ON CONFLICT (task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''), COALESCE(collection_id,0))
 DO UPDATE SET approved_by_operator = TRUE, source = 'manual', expanded = FALSE
 WHERE NOT task_scope.approved_by_operator OR task_scope.source <> 'manual' OR task_scope.expanded`
 	}
@@ -574,6 +579,14 @@ target AS (
          lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
          OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
        ))
+    -- A collection is frozen when the task is created: the snapshot it
+    -- contributes lives in task_asset_links (source='collection'), never the
+    -- live member list. A later re-import into the same collection therefore
+    -- leaves this task's denominator alone, and deleting the collection cannot
+    -- shrink it either (the links stay, only task_scope cascades).
+    OR (ts.kind='collection' AND EXISTS (
+         SELECT 1 FROM task_asset_links l
+         WHERE l.task_id = ts.task_id AND l.asset_id = a.id AND l.source = 'collection'))
   ) AND ` + declaredScopeFilter + `
 ),
 tested AS (

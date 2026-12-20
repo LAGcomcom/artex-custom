@@ -3,6 +3,8 @@ package db
 import (
 	"database/sql"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 )
@@ -27,7 +29,7 @@ func skillRowState(t *testing.T, d *DB, agentID int64, skill string) (exists, en
 // TestSkillVisibilityOffIsNotResurrectedBySeed pins the behaviour the seed policy
 // comment already claims: a toggle-off survives the next startup.
 //
-// The seeded map is api-recon -> {pentest, worker}; the agents it names are
+// The seeded map includes api-recon -> {pentest, worker}; the agents it names are
 // restored in cleanup so running this suite against a live dev database leaves no
 // changed tool surface behind.
 func TestSkillVisibilityOffIsNotResurrectedBySeed(t *testing.T) {
@@ -142,20 +144,39 @@ func TestSkillVisibilityOffIsNotResurrectedBySeed(t *testing.T) {
 	}
 }
 
-func TestBuiltinSkillVisibilityIncludesAndroidSurface(t *testing.T) {
-	agents, ok := builtinSkillVisibility["android-surface"]
-	if !ok {
-		t.Fatalf("builtinSkillVisibility missing android-surface: %v", builtinSkillVisibility)
-	}
-	for _, want := range []string{"pentest", "worker"} {
-		if !slices.Contains(agents, want) {
-			t.Fatalf("builtinSkillVisibility[android-surface] = %v, want %q", agents, want)
+func TestBuiltinSkillVisibilityIncludesWebAttackSkills(t *testing.T) {
+	for _, skill := range []string{
+		"api-security", "nuclei-scan", "finding-evidence",
+		"web-sqli", "web-xss", "web-ssrf", "web-idor", "web-file-upload", "web-ssti",
+		"web-xxe", "web-command-injection", "web-request-smuggling", "web-deserialization",
+		"web-race-condition", "web-business-logic", "web-parameter-pollution",
+		"web-open-redirect", "web-graphql", "web-waf-bypass",
+	} {
+		agents, ok := builtinSkillVisibility[skill]
+		if !ok {
+			t.Fatalf("builtinSkillVisibility missing %s: %v", skill, builtinSkillVisibility)
+		}
+		for _, want := range []string{"pentest", "worker"} {
+			if !slices.Contains(agents, want) {
+				t.Fatalf("builtinSkillVisibility[%s] = %v, want %q", skill, agents, want)
+			}
 		}
 	}
 }
 
-func TestAndroidSurfaceSkillVisibilitySeedAndToggleOff(t *testing.T) {
-	const skill = "android-surface"
+// Every seeded skill name must exist on disk; stale names make the UI and the
+// visibility table claim skills the runtime cannot load.
+func TestBuiltinSkillVisibilityOnlyReferencesShippedSkills(t *testing.T) {
+	for name := range builtinSkillVisibility {
+		p := filepath.Join("..", "skills", name, "SKILL.md")
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("builtinSkillVisibility seeds %q but %s is missing: %v", name, p, err)
+		}
+	}
+}
+
+func TestShippedSkillVisibilitySeedAndToggleOff(t *testing.T) {
+	const skill = "java-auth-audit"
 	d, err := Open(testDSN(t))
 	if err != nil {
 		t.Fatalf("open test database: %v", err)

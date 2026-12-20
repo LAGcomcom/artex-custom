@@ -20,6 +20,15 @@ type DiscoveryWordlistRun struct {
 	Wordlist      string   `json:"wordlist"`
 	EntriesTested int      `json:"entries_tested"`
 	Discovered    []string `json:"discovered,omitempty"`
+	// RunID and ArtifactPath cite a real wordlist_run artifact in the task
+	// workspace. Either one is required: a bare wordlist string plus an integer
+	// is a self-report and is rejected.
+	RunID          string `json:"run_id,omitempty"`
+	ArtifactPath   string `json:"artifact_path,omitempty"`
+	WordlistSHA256 string `json:"wordlist_sha256,omitempty"`
+	Target         string `json:"target,omitempty"`
+	StartedAt      string `json:"started_at,omitempty"`
+	FinishedAt     string `json:"finished_at,omitempty"`
 }
 
 // DiscoveryArtifact captures the 5 mandatory quality checks before a route space
@@ -34,8 +43,10 @@ type DiscoveryArtifact struct {
 
 func (a DiscoveryArtifact) MissingChecks() []string {
 	var missing []string
-	if strings.TrimSpace(a.WordlistRun.Wordlist) == "" || a.WordlistRun.EntriesTested < MinDiscoveryWordlistEntries {
-		missing = append(missing, fmt.Sprintf("(a) wordlist_run with non-empty wordlist (e.g. /opt/wordlists/api.txt) and entries_tested >= %d", MinDiscoveryWordlistEntries))
+	if strings.TrimSpace(a.WordlistRun.RunID) == "" && strings.TrimSpace(a.WordlistRun.ArtifactPath) == "" {
+		missing = append(missing, "(a) wordlist_run must cite a real run_id or artifact_path from the wordlist_run tool; a wordlist string plus entries_tested alone is self-reported and is not accepted")
+	} else if strings.TrimSpace(a.WordlistRun.Wordlist) == "" || a.WordlistRun.EntriesTested < MinDiscoveryWordlistEntries {
+		missing = append(missing, fmt.Sprintf("(a) wordlist_run with non-empty wordlist and entries_tested >= %d", MinDiscoveryWordlistEntries))
 	}
 	if len(nonEmptyTrimmed(a.NestedPaths)) == 0 {
 		missing = append(missing, "(b) nested_paths under discovered routes")
@@ -63,9 +74,10 @@ func nonEmptyTrimmed(items []string) []string {
 }
 
 func (a DiscoveryArtifact) CompactSummary() string {
-	return fmt.Sprintf("wordlist=%s(%d) nested=%d params=%d methods=%s docs_js=%d",
+	return fmt.Sprintf("wordlist=%s(%d) run=%s nested=%d params=%d methods=%s docs_js=%d",
 		strings.TrimSpace(a.WordlistRun.Wordlist),
 		a.WordlistRun.EntriesTested,
+		firstNonEmpty(a.WordlistRun.RunID, a.WordlistRun.ArtifactPath),
 		len(nonEmptyTrimmed(a.NestedPaths)),
 		len(nonEmptyTrimmed(a.ParametersTested)),
 		strings.Join(nonEmptyTrimmed(a.MethodMatrix), ","),
@@ -271,5 +283,5 @@ func missingDiscoveryCoverageErrorForClaim(ts *db.ExplorationStore, claimText st
 	if len(hosts) > 0 {
 		scopeNote = fmt.Sprintf(" matching target host/surface %s", strings.Join(hosts, ", "))
 	}
-	return fmt.Errorf("route space cannot be declared exhausted without a complete record_coverage discovery_artifact%s covering all 5 checks: (a) wordlist_run (e.g. skills/api-recon/wordlists/api.txt, entries_tested >= %d), (b) nested_paths under discovered routes, (c) parameters_tested, (d) method_matrix, (e) static_docs_js_reviewed; a shallow 404 on root nouns is not exhaustive", scopeNote, MinDiscoveryWordlistEntries)
+	return fmt.Errorf("route space cannot be declared exhausted without a complete record_coverage discovery_artifact%s covering all 5 checks: (a) wordlist_run with a real run_id or artifact_path from the wordlist_run tool (entries_tested >= %d), (b) nested_paths under discovered routes, (c) parameters_tested, (d) method_matrix, (e) static_docs_js_reviewed; a shallow 404 on root nouns is not exhaustive. If this worker has no readable wordlist, do not invent one — record the missing wordlist as needs_follow_up and use native enumeration instead", scopeNote, MinDiscoveryWordlistEntries)
 }

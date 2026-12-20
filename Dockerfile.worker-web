@@ -1,0 +1,99 @@
+# ARTEX worker web-toolchain overlay (source of truth).
+#
+# The published worker image (ghcr.io/baarai/artex-worker:0.7.1) ships curl,
+# python3, jq, nmap, git, perl, dig, nc and openssl, but none of the Web
+# toolchain the skills assume. This layer adds it without rebuilding the
+# 30-minute toolchain image: the static Go binaries, sqlmap and the nuclei
+# templates are copied out of the panel image (which already bakes them), and
+# the few remaining tools come from Debian bookworm apt.
+#
+# Build (server):
+#   docker build -t artex-worker-web:local /home/administrator/artex-custom/worker
+# Deploy: set ARTEX_WORKER_IMAGE=artex-worker-web:local for the runner and
+# recreate artex-runner. New task workers then use this image.
+FROM ghcr.io/baarai/artex-worker:0.7.1@sha256:bceb73b46e20b1b9ba3b379b5228beb4f9be76a203e8a56eb2b55f71fb6481c3
+
+USER root
+
+# --- panel-baked Web tools (static Go binaries + sqlmap tree + templates) ---
+COPY --from=ghcr.io/baarai/artex:0.7.1@sha256:4ff590c3234af26bfcfe0854456c5a99f19d66b81ba3c8853b3282a41f69c436 /usr/local/bin/httpx \
+     /usr/local/bin/ffuf \
+     /usr/local/bin/nuclei \
+     /usr/local/bin/subfinder \
+     /usr/local/bin/katana \
+     /usr/local/bin/dalfox \
+     /usr/local/bin/
+COPY --from=ghcr.io/baarai/artex:0.7.1@sha256:4ff590c3234af26bfcfe0854456c5a99f19d66b81ba3c8853b3282a41f69c436 /opt/nuclei-templates /opt/nuclei-templates
+COPY --from=ghcr.io/baarai/artex:0.7.1@sha256:4ff590c3234af26bfcfe0854456c5a99f19d66b81ba3c8853b3282a41f69c436 /opt/sqlmap /opt/sqlmap
+
+# --- Debian packages: whatweb/wafw00f + the helpers the command table advertises ---
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+         whatweb wafw00f wget ncat sshpass proxychains4 tmux procps file unzip \
+         python3-requests python3-yaml python3-bs4 \
+         libnet-ssleay-perl libio-socket-ssl-perl libjson-perl libxml-writer-perl \
+    && rm -rf /var/lib/apt/lists/* \
+    && chmod 0755 /usr/local/bin/httpx /usr/local/bin/ffuf /usr/local/bin/nuclei \
+         /usr/local/bin/subfinder /usr/local/bin/katana /usr/local/bin/dalfox \
+         /opt/sqlmap/sqlmap.py
+
+# --- ProjectDiscovery DNS/port tools, pinned release downloads ---
+# Same versions as the panel image toolchain (Dockerfile tools stage).
+RUN set -eux; \
+    mkdir -p /tmp/pd; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+      https://github.com/projectdiscovery/dnsx/releases/download/v1.3.1/dnsx_1.3.1_linux_amd64.zip \
+      -o /tmp/pd/dnsx.zip; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+      https://github.com/projectdiscovery/naabu/releases/download/v2.8.0/naabu_2.8.0_linux_amd64.zip \
+      -o /tmp/pd/naabu.zip; \
+    unzip -q /tmp/pd/dnsx.zip -d /tmp/pd/x; \
+    install -m 0755 /tmp/pd/x/dnsx /usr/local/bin/dnsx; \
+    unzip -q /tmp/pd/naabu.zip -d /tmp/pd/y; \
+    install -m 0755 /tmp/pd/y/naabu /usr/local/bin/naabu; \
+    rm -rf /tmp/pd
+
+# --- nikto (Perl) from the upstream release tarball; Debian bookworm has no package ---
+RUN set -eux; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+      https://github.com/sullo/nikto/archive/refs/tags/2.6.1.tar.gz -o /tmp/nikto.tar.gz; \
+    mkdir -p /opt/nikto; \
+    tar -xzf /tmp/nikto.tar.gz -C /opt/nikto --strip-components=1; \
+    rm -f /tmp/nikto.tar.gz; \
+    printf '%s\n' '#!/bin/sh' 'exec /usr/bin/perl /opt/nikto/program/nikto.pl "$@"' > /usr/local/bin/nikto; \
+    chmod 0755 /usr/local/bin/nikto /opt/nikto/program/nikto.pl; \
+    perl -c /opt/nikto/program/nikto.pl
+
+# sqlmap entry point. The panel symlinks /usr/local/bin/sqlmap -> /opt/sqlmap/sqlmap.py,
+# whose shebang is `#!/usr/bin/env python`; the worker only ships python3. A wrapper
+# keeps the `sqlmap` command working without adding a global `python` alias.
+RUN printf '%s\n' '#!/bin/sh' 'exec /usr/bin/python3 /opt/sqlmap/sqlmap.py "$@"' > /usr/local/bin/sqlmap \
+    && chmod 0755 /usr/local/bin/sqlmap \
+    && rm -f /usr/local/bin/sqlmapapi.py
+
+# nmap on the worker PATH is the task-proxy TCP connect scan (cmd/artex-nmap):
+# the stock /usr/bin/nmap has no route out of the task network, so its connect
+# scan would report every open port as filtered. The wrapper shadows it at
+# /usr/local/bin (earlier in PATH) and speaks SOCKS5 through the task proxy.
+COPY artex-nmap /usr/local/bin/nmap
+RUN chmod 0755 /usr/local/bin/nmap
+
+# Bundled wordlists and skills so ${WORDLISTS_DIR}, /opt/wordlists/api.txt and
+# ${SKILL_DIR} resolve inside the worker (landlock grants /opt and /app/skills).
+COPY wordlists /opt/wordlists
+COPY skills /app/skills
+COPY scripts/worker-skill-smoke.sh /scripts/worker-skill-smoke.sh
+RUN chmod -R a+rX /opt/wordlists /app/skills \
+    && chmod 0755 /scripts/worker-skill-smoke.sh \
+    && find /opt/wordlists -name '*.sh' -exec chmod 0755 {} +
+
+# The runner builds the container Env explicitly; Docker merges the image ENV for
+# keys the runner does not set, so these reach the worker.
+ENV WORDLISTS_DIR=/opt/wordlists \
+    FFUF_WORDLISTS_DIR=/opt/wordlists \
+    NUCLEI_TEMPLATES_DIR=/opt/nuclei-templates \
+    DISABLE_NUCLEI_TEMPLATES_PUBLIC_DOWNLOAD=true \
+    NUCLEI_DISABLE_UPDATE_CHECK=true
+
+USER 10001:10001
+WORKDIR /workspace

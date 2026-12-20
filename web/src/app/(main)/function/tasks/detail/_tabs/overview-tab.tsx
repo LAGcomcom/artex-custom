@@ -77,6 +77,8 @@ function scopeValue(row: TaskScopeRow): string {
   if (row.domain) return row.domain;
   if (row.net) return row.net;
   if (row.company_id) return row.company_name?.trim() ? row.company_name : t("Company #{id}", { id: row.company_id });
+  if (row.collection_id)
+    return row.collection_name?.trim() ? row.collection_name : t("Collection #{id}", { id: row.collection_id });
   return "—";
 }
 
@@ -88,6 +90,7 @@ const SCOPE_KIND_LABELS: Record<TaskScopeRow["kind"], string> = {
   cidr: "CIDR",
   icp: "ICP",
   keyword: t("Keyword"),
+  collection: t("Asset collection"),
 };
 
 const SCOPE_SOURCE_LABELS: Record<TaskScopeRow["source"], string> = {
@@ -1294,6 +1297,14 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               <div key={i.id} className="flex items-center gap-2 text-sm">
                 <StatusBadge domain="intent" value={i.state} />
                 <span className="min-w-0 flex-1 truncate">{i.payload}</span>
+                {i.blocked_reason === "llm_refusal" && (
+                  // A refusal is not an outage: the model declined the step in prose.
+                  // Re-running unchanged hits the same wall, so the reason is shown
+                  // next to the payload the operator has to rephrase.
+                  <span className="shrink-0 rounded bg-red-500/10 px-1.5 py-0.5 text-[11px] font-medium text-red-600">
+                    {t("declined by model")}
+                  </span>
+                )}
                 <Button
                   size="sm"
                   variant="ghost"

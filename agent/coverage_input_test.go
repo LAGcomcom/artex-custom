@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -22,7 +23,7 @@ func TestDecodeCoverageInputCoercesStringSlices(t *testing.T) {
 	// Every discovery_artifact list field as a bare string: all coerce to
 	// one-element lists and the artifact passes the completeness checks.
 	in := `{"surface":"/api","risk_area":"route_discovery","outcome":"no_issue_found","evidence":"fixture fact 12","discovery_artifact":{` +
-		`"wordlist_run":{"wordlist":"routes.txt","entries_tested":50,"discovered":"/api/v1/admin"},` +
+		`"wordlist_run":{"wordlist":"routes.txt","entries_tested":50,"run_id":"wl-test","artifact_path":"wordlist-runs/wl-test.jsonl","discovered":"/api/v1/admin"},` +
 		`"nested_paths":"/api/v1/users","parameters_tested":"id","method_matrix":"GET /api/users: 404","static_docs_js_reviewed":"app.js"}}`
 	out, err := decodeCoverageInput(json.RawMessage(in))
 	if err != nil {
@@ -52,7 +53,7 @@ func TestDecodeCoverageInputCoercesStringSlices(t *testing.T) {
 	}
 	// Arrays pass through untouched, including the empty discovered list the
 	// schema documents ("use [] when none were discovered").
-	arr := `{"discovery_artifact":{"wordlist_run":{"wordlist":"routes.txt","entries_tested":50,"discovered":[]},` +
+	arr := `{"discovery_artifact":{"wordlist_run":{"wordlist":"routes.txt","entries_tested":50,"run_id":"wl-test","artifact_path":"wordlist-runs/wl-test.jsonl","discovered":[]},` +
 		`"nested_paths":["/a","/b"],"parameters_tested":["id"],"method_matrix":["GET: 404"],"static_docs_js_reviewed":["app.js"]}}`
 	out2, err := decodeCoverageInput(json.RawMessage(arr))
 	if err != nil {
@@ -100,9 +101,13 @@ func TestRecordCoverageCoercedStringSliceWrites(t *testing.T) {
 	ts := NewToolSet(d.Exploration(task.ExplorationID), "worker-1")
 	ts.SetTaskID(task.ID)
 	ts.SetAssetStore(d.Assets(), d.Companies())
-	input := `{"surface":"/api","risk_area":"route_discovery","outcome":"no_issue_found","evidence":"fixture fact 12","discovery_artifact":{` +
-		`"wordlist_run":{"wordlist":"routes.txt","entries_tested":50,"discovered":"/api/v1/admin"},` +
-		`"nested_paths":"/api/v1/users","parameters_tested":"id","method_matrix":"GET /api/users: 404","static_docs_js_reviewed":"app.js"}}`
+	ts.SetWorkBase(t.TempDir())
+	srv := testWordlistTarget(t)
+	run := runWordlistArtifactForTest(t, ts, srv.URL, 60)
+	input := fmt.Sprintf(`{"surface":"/api","risk_area":"route_discovery","outcome":"no_issue_found","evidence":"fixture fact 12","discovery_artifact":{`+
+		`"wordlist_run":{"wordlist":%q,"entries_tested":%d,"run_id":%q,"artifact_path":%q,"discovered":"/api/v1/admin"},`+
+		`"nested_paths":"/api/v1/users","parameters_tested":"id","method_matrix":"GET /api/users: 404","static_docs_js_reviewed":"app.js"}}`,
+		run.Wordlist, run.EntriesTested, run.RunID, run.ArtifactPath)
 	r := callGuardTool(t, ts.recordCoverage(), input)
 	if r.IsError {
 		t.Fatalf("string-slice coverage call refused: %s", r.Flatten())

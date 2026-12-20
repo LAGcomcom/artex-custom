@@ -1,6 +1,17 @@
 ---
 name: api-recon
 description: Invoke this skill when collecting a website's API endpoints.
+phase: [recon, surface]
+keywords: [api discovery, swagger, openapi, endpoint, js extraction]
+requires_commands: [python3]
+requires_paths: [/app/skills/api-recon/scripts/harvest_static.py, /app/skills/api-recon/wordlists/api.txt]
+modes:
+  - name: depth
+    keywords: [depth, puppeteer, runtime_harvest, npm, node]
+    requires_commands: [node, npm]
+    requires_paths: [/app/skills/api-recon/scripts/runtime_harvest.js]
+    optional: true
+
 ---
 
 # API Recon (frontend API reconnaissance)
@@ -34,8 +45,8 @@ This skill **only performs API / parameter-surface reconnaissance**; it is not t
 
 | Prohibited | Do this instead |
 |---|---|
-| grep/curl/Read the main entry `index-*.js` to extract API paths before Phase 1 completes | Run `OUTDIR/harvest_static.py` |
-| Hand-writing harvest replacement scripts such as `extract_apis.py` | Edit `OUTDIR/harvest_static.py` and rerun |
+| grep/curl/Read the main entry `index-*.js` to extract API paths before Phase 1 completes | Run `"$OUTDIR/recon/harvest_static.py"` |
+| Hand-writing harvest replacement scripts such as `extract_apis.py` | Edit `"$OUTDIR/recon/harvest_static.py"` and rerun |
 | Repeating the same grep/command after ≥2 failures | Switch strategy: read tool_logs, adjust harvest, consult reference |
 | Skipping gates A/B and running the originals straight from `scripts/` | Copy into OUTDIR and adapt to the target |
 | Real usernames/passwords, OTP, OAuth and other authentication | stub/mock (see above) |
@@ -92,14 +103,14 @@ Recon may only be declared complete when all of the following hold:
 
 | Step | Required | Prohibited |
 |---|---|---|
-| After Phase 0 | Next Bash command = `python3 OUTDIR/harvest_static.py <URL> OUTDIR` | curl/grep/Read the main entry `index-*.js` (usually >500KB) |
+| After Phase 0 | Next Bash command = `python3 "$OUTDIR/recon/harvest_static.py" <URL> "$OUTDIR"` | curl/grep/Read the main entry `index-*.js` (usually >500KB) |
 | Gate A | Copy the script → make small edits as needed → **run immediately** | Hand-extracting APIs first and only then deciding whether to harvest |
 | Before Phase 1 completes | Verify outputs with `wc -l`; on 404s fix harvest and retry | Hand-written extract scripts; repeatedly grepping URLs that were never downloaded |
 | From Phase 1b on | grep only `OUTDIR/js/*.js` | Substituting the main bundle for harvest |
 
 - ✅ Copy `harvest_static.py` → (optionally) adjust regex → **run immediately**
 - ❌ curl the main bundle → grep repeatedly → write a throwaway extract → harvest only at the end
-- **MPA**: after Phase 0 the next Bash command = `python3 OUTDIR/spider_mpa.py ...`
+- **MPA**: after Phase 0 the next Bash command = `python3 "$OUTDIR/recon/spider_mpa.py" ...`
 
 ---
 
@@ -148,7 +159,7 @@ Fetch the entry HTML and **create `OUTDIR`** (do not modify the skill's `scripts
 - **MPA**: SSR + `<form>`, no endpoint bundle → after gate A:
 
 ```bash
-python3 recon/spider_mpa.py <BASE_URL> <OUTDIR> [--cookie "session=..."] [--max 300] [--depth 5] [--exclude "logout|delete|destroy"]
+python3 "$OUTDIR/recon/spider_mpa.py" <BASE_URL> "$OUTDIR" [--cookie "session=..."] [--max 300] [--depth 5] [--exclude "logout|delete|destroy"]
 ```
 
 Produces `forms.txt`, `links.txt`, `api_inline.txt`. For an SPA, if forms ≈ 0 → switch to Phase 1.
@@ -160,7 +171,11 @@ Produces `forms.txt`, `links.txt`, `api_inline.txt`. For an SPA, if forms ≈ 0 
 Follow [Scripts and gates](#scripts-and-gates) · [Tooling and output constraints](#tooling-and-output-constraints).
 
 ```bash
-python3 recon/harvest_static.py <BASE_URL> <OUTDIR>
+OUTDIR="${OUTDIR:-$PWD/recon}"
+mkdir -p "$OUTDIR/recon"
+cp -R "$SKILL_DIR/scripts/." "$OUTDIR/recon/"
+cd "$OUTDIR/recon"
+python3 harvest_static.py <BASE_URL> "$OUTDIR"
 ```
 
 harvest: parse HTML scripts → webpack/Vite manifest → download all lazy chunks → produce `js/`, `api_static.txt`, `routes.txt`, `chunkmap.txt`.
@@ -258,7 +273,7 @@ grep in `OUTDIR/js/` (with `head`) and write the findings into `config.json` (re
 
 Never treat a localStorage key name as a credential — confirm it from chunks/the request chain.
 
-**Exit = gate B**: land the conclusions in `config.json` and edit `OUTDIR/runtime_harvest.js` / `preload.js`.
+**Exit = gate B**: land the conclusions in `config.json` and edit `"$OUTDIR/recon/runtime_harvest.js"` / `preload.js`.
 
 ### Phase 2b — API observation (optional)
 
@@ -295,9 +310,20 @@ Set `"runtimeMode": "depth" | "coverage" | "both"` in `config.json` (template in
 
 Verify: `window.__API_RECON_PRELOAD__` exists; business paths do not fall back to `/login`.
 
+`depth` mode additionally requires **Node + Puppeteer**. The default worker image does
+**not** install Node (the capability probe reports it missing), so do not run `npm ci`
+or `node runtime_harvest.js` there: use `runtimeMode: coverage` with the panel-hosted
+`browser` tool, or record `depth` as a needs_follow_up capability gap. Only when the
+runtime capability block reports both `node` and `npm`, and
+`"$OUTDIR/recon/runtime_harvest.js"` exists, run:
+
 ```bash
-cd recon && npm ci --ignore-scripts
-node runtime_harvest.js config.json
+cd "$OUTDIR/recon"
+if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
+  npm ci --ignore-scripts && node runtime_harvest.js config.json
+else
+  echo "depth mode unavailable: node/npm missing in worker" >&2; exit 3
+fi
 ```
 
 ### 3b — Coverage dynamic enumeration (mandatory)
@@ -346,8 +372,8 @@ grep -rhoaE 'userRouteAuth|getResultTree|routeMap|routeLink|menuList|authList' O
 Typical chain: `role_permissions` (flat codes) + `permissions/all` (tree) → `getResultTree` → `userRouteAuth[CODE].url`.
 
 ```bash
-python3 recon/extract_route_map.py recon/js recon/
-python3 recon/build_perm_tree.py recon/js recon/ --config recon/config.json
+python3 "$OUTDIR/recon/extract_route_map.py" "$OUTDIR/js" "$OUTDIR"
+python3 "$OUTDIR/recon/build_perm_tree.py" "$OUTDIR/js" "$OUTDIR" --config "$OUTDIR/config.json"
 ```
 
 Intermediate outputs: `route_map.json`, `userRouteAuth.json`, `permissions_tree.json`, `*_stub.json`, `perm_codes_all.txt`.

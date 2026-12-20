@@ -229,6 +229,40 @@ func (c *kubeClient) getPod(ctx context.Context, name string) (*kubePod, error) 
 	return &p, nil
 }
 
+// podLog reads a finished pod's log over the REST API. The probe pod writes a
+// bounded line protocol; the response is capped so a hostile container cannot
+// stream an unbounded body into the runner.
+func (c *kubeClient) podLog(ctx context.Context, pod string) (string, error) {
+	resp, err := c.rawGet(ctx, c.nsPath("pods")+"/"+url.PathEscape(pod)+"/log")
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		ae, _ := newKubeAPIError(resp.StatusCode, resp.Body)
+		return "", ae
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// rawGet issues a GET whose response is not JSON (pod logs).
+func (c *kubeClient) rawGet(ctx context.Context, apiPath string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.apiServer+apiPath, nil)
+	if err != nil {
+		return nil, err
+	}
+	tok, err := c.token()
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	return c.http.Do(req)
+}
+
 // kubeExecStatus is the metav1.Status sent on the exec error channel.
 type kubeExecStatus struct {
 	Status  string `json:"status"`

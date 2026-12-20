@@ -686,3 +686,137 @@ func (s *scanIngest) addFfuf(raw json.RawMessage) {
 	s.fact(fmt.Sprintf("ffuf: %s returned status %d, %d bytes, %d words, %d lines", u, r.Status, r.Length, r.Words, r.Lines),
 		map[string]any{"input": r.Input, "redirectlocation": stripUserinfo(r.Redirect)})
 }
+
+// ---- katana -jsonl ----
+
+type katanaResult struct {
+	Request struct {
+		Method   string `json:"method"`
+		Endpoint string `json:"endpoint"`
+	} `json:"request"`
+	Response struct {
+		StatusCode int `json:"status_code"`
+	} `json:"response"`
+	URL      string `json:"url"`
+	Endpoint string `json:"endpoint"`
+}
+
+// addKatana turns one crawled endpoint into a URL asset and a fact. The crawl
+// result is a route lead: it proves the URL was seen, not that it is
+// interesting. Free text (forms, attributes) stays in the quoted fact detail.
+func (s *scanIngest) addKatana(line []byte) {
+	var r katanaResult
+	if s.full() {
+		return
+	}
+	if json.Unmarshal(line, &r) != nil {
+		s.Skipped++
+		return
+	}
+	endpoint := r.Request.Endpoint
+	if strings.TrimSpace(endpoint) == "" {
+		endpoint = r.Endpoint
+	}
+	if strings.TrimSpace(endpoint) == "" {
+		endpoint = r.URL
+	}
+	u, host := scanURL(endpoint)
+	if u == "" {
+		s.Skipped++
+		return
+	}
+	s.Events++
+	s.hosts[host] = true
+	s.urls[u] = true
+	item := assetInputItem{Type: "service", URL: u}
+	if r.Response.StatusCode > 0 {
+		item.StatusCode = &r.Response.StatusCode
+	}
+	s.Assets = append(s.Assets, item)
+	s.note("urls", fmt.Sprintf("%s %d", u, r.Response.StatusCode))
+	s.fact(fmt.Sprintf("katana: crawled %s %s", strings.ToUpper(r.Request.Method), u),
+		map[string]any{"method": r.Request.Method, "endpoint": stripUserinfo(endpoint), "status": r.Response.StatusCode})
+}
+
+// ---- dalfox --format json ----
+
+type dalfoxResult struct {
+	Type     string `json:"type"`
+	Severity string `json:"severity"`
+	Method   string `json:"method"`
+	URL      string `json:"url"`
+	Payload  string `json:"payload"`
+	Evidence string `json:"evidence"`
+	Message  string `json:"message"`
+}
+
+// addDalfox records one XSS candidate as a fact, not a finding: dalfox reports
+// reflected/verified payloads, and the planner still has to reproduce one in a
+// browser context before reporting.
+func (s *scanIngest) addDalfox(raw []byte) {
+	var r dalfoxResult
+	if s.full() {
+		return
+	}
+	if json.Unmarshal(raw, &r) != nil {
+		s.Skipped++
+		return
+	}
+	u, host := scanURL(r.URL)
+	if u == "" {
+		s.Skipped++
+		return
+	}
+	s.Events++
+	s.hosts[host] = true
+	s.urls[u] = true
+	kind := bbotToken(r.Type)
+	if kind == "" {
+		kind = "unknown"
+	}
+	sev := strings.ToLower(r.Severity)
+	s.note("results", "dalfox "+kind+" "+u)
+	s.fact(fmt.Sprintf("dalfox: XSS candidate (%s, %s) on %s; unverified scanner result", kind, sev, u),
+		map[string]any{"type": r.Type, "severity": r.Severity, "method": r.Method,
+			"payload": r.Payload, "evidence": r.Evidence, "message": r.Message})
+}
+
+// readDalfoxJSON accepts both shapes dalfox emits: one JSON object per line and
+// a single top-level array.
+func readDalfoxJSON(r io.Reader, s *scanIngest) error {
+	br := bufio.NewReader(r)
+	var first byte
+	for {
+		b, err := br.Peek(1)
+		if err != nil {
+			return err
+		}
+		if b[0] == ' ' || b[0] == '\t' || b[0] == '\r' || b[0] == '\n' {
+			if _, err := br.ReadByte(); err != nil {
+				return err
+			}
+			continue
+		}
+		first = b[0]
+		break
+	}
+	if first != '[' {
+		var err error
+		s.Oversized, err = readJSONLines(br, s.addDalfox)
+		return err
+	}
+	dec := json.NewDecoder(br)
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
+		return errors.New("not a JSON array")
+	}
+	for dec.More() {
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			s.Truncated = true
+			return nil
+		}
+		s.addDalfox(raw)
+	}
+	_, err := dec.Token()
+	return err
+}

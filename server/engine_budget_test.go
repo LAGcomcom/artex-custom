@@ -25,12 +25,13 @@ func testBudgetLedger(t *testing.T, e *Engine, id string) *agent.BudgetLedger {
 	return ledger
 }
 
-// With the budget env vars unset the engine decides exactly as before (no round
-// stopped, no claim blocked, contexts untouched, every tool call let through);
-// a task budget flips the same decisions once the task cannot afford a worker.
+// With the budgets explicitly disabled the engine decides exactly as before
+// (no round stopped, no claim blocked, contexts untouched, every tool call let
+// through); a task budget flips the same decisions once the task cannot afford
+// a worker. Budgets are on by default, so this test opts out with 0.
 func TestEngineBudgetPassthroughAndGate(t *testing.T) {
 	for _, k := range []string{"ARTEX_TASK_BUDGET_TOKENS", "ARTEX_TASK_BUDGET_TURNS", "ARTEX_INTENT_BUDGET_TOKENS", "ARTEX_INTENT_BUDGET_TURNS"} {
-		t.Setenv(k, "")
+		t.Setenv(k, "0")
 	}
 	ctx, task := context.Background(), &Task{ID: "7"}
 	noSteer := func() (string, bool) { return "", false }

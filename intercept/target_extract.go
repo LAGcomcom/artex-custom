@@ -29,10 +29,35 @@ var noTargetTools = strSet(
 	"graph_overview", "lease_status", "wait_for_lease", "task_brief", "list_findings", "list_facts", "node_detail", "expand_digest",
 	"get_worker_output", "get_worker_trace", "search_all_worker_traces",
 	"add_hint", "add_intent", "upsert_hypothesis", "record_capability", "steer_work", "kill_work",
-	"set_goals", "set_constraints", "list_goals", "prove_goal", "goal_met",
+	"set_goals", "set_constraints", "list_goals", "prove_goal", "goal_met", "phase_control",
 	"insert_assets", "add_company_scope", "add_task_scope", "list_assets",
 	"list_untested_assets", "list_companies", "report_finding", "record_fact",
 	"save_task_credential", "list_task_credentials", "ingest_bbot", "ingest_scan_output", "ingest_android_surface", "record_coverage",
+	// data_profile opens a file the run already holds and counts what is in it;
+	// the column names and paths in its input are not connections. harvest and
+	// authz_sweep are NOT listed here: they connect to every URL they are given,
+	// so the gate has to read those.
+	"data_profile",
+	// a named HTTP identity is stored material (headers/cookies), not a request;
+	// http_login is the tool that connects and stays gated by default
+	"http_identity",
+	// attack state and campaign paths: the input is entity keys/step metadata, never a connection
+	"state_query", "state_update", "create_attack_path", "list_attack_paths", "update_attack_step", "update_attack_path",
+	// campaign layer: loot/sessions/pivots/authz are records of what the
+	// engagement already obtained, and campaign_ingest reads a local output file.
+	// A host or URL in their input is a label on a stored row, not a request the
+	// platform is about to make; the tool that actually connects is the one that
+	// has to be gated.
+	"loot_add", "loot_list", "loot_get", "session_add", "session_list", "session_update",
+	"pivot_add", "pivot_list", "pivot_get", "authz_matrix_record", "authz_matrix", "campaign_ingest",
+	// web shell ledger: the row's URL is where the shell already answers, not a
+	// request this turn is about to make. The tool that drives the shell is the one
+	// that has to stay gated.
+	"webshell_add", "webshell_list", "webshell_status",
+	// The arsenal tools read the embedded pack or write a ledger row: they open
+	// no connection, so nothing in their arguments is a target to approve.
+	"arsenal_search", "arsenal_record", "arsenal_list", "chain_plan",
+	"evidence_record", "evidence_list", "evidence_bind",
 	// taxonomy lookup: the input is an id or a keyword, never a connection
 	"knowledge_lookup",
 	// cross-task orchestration, findings and retests (server)
@@ -43,6 +68,7 @@ var noTargetTools = strSet(
 	"get_finding_retest_context", "record_finding_retest_result",
 	"delete_assets_by_host", "create_skill", "update_skill_file",
 	// local static analysis: inputs are paths, job ids and filters, never a connection
+	"jwt_inspect",
 	"ghidra_status", "ghidra_analyze", "ghidra_job", "ghidra_functions",
 	"ghidra_decompile", "ghidra_strings", "ghidra_attack_surface",
 	// the operator runs the command, not the platform
@@ -101,11 +127,19 @@ func extractDeclared(toolName string, input []byte) targetList {
 	}
 	var out targetList
 	switch toolName {
-	case "WebFetch":
+	case "WebFetch", "http_request", "authz_diff", "param_probe", "race_probe", "waf_fingerprint":
 		u := declaredFields(input).URL
 		if t, ok := NormalizeTarget(u); ok {
 			out.add(t)
 			out.urls = append(out.urls, strings.TrimSpace(u))
+		}
+	case "upload_probe":
+		f := declaredFields(input)
+		for _, u := range []string{f.URL, f.VerifyURL} {
+			if t, ok := NormalizeTarget(u); ok {
+				out.add(t)
+				out.urls = append(out.urls, strings.TrimSpace(u))
+			}
 		}
 	case "Bash", "shell_open", "Monitor":
 		out.scan(declaredFields(input).Command)
@@ -124,11 +158,12 @@ func extractDeclared(toolName string, input []byte) targetList {
 
 // declaredInput holds the fields of the built-in tools that carry a target.
 type declaredInput struct {
-	URL     string   `json:"url"`
-	Command string   `json:"command"`
-	Text    string   `json:"text"`
-	Paste   string   `json:"paste"`
-	Hex     []string `json:"hex"`
+	URL       string   `json:"url"`
+	VerifyURL string   `json:"verify_url"`
+	Command   string   `json:"command"`
+	Text      string   `json:"text"`
+	Paste     string   `json:"paste"`
+	Hex       []string `json:"hex"`
 }
 
 func decodeDeclaredHex(hexArgs []string) string {

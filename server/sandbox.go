@@ -219,7 +219,14 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 	}
 	var companyIDs []int64
 	seenComp := map[int64]bool{}
-	if rows, err := pg.Query(`SELECT kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,''), COALESCE(company_id,0) FROM task_scope WHERE task_id=$1 AND approved_by_operator=true AND COALESCE(expanded,false)=false`, tid); err == nil {
+	// Same approval policy as db.TaskEgressGrants: with scope_auto_approve on (the
+	// default) every declared row lands in the worker allowlist, so a newly found
+	// host does not wait for an operator click; with it off only approved rows do.
+	scopeApproved := "AND approved_by_operator=true"
+	if pg.ScopeAutoApprove() {
+		scopeApproved = ""
+	}
+	if rows, err := pg.Query(`SELECT kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,''), COALESCE(company_id,0) FROM task_scope WHERE task_id=$1 `+scopeApproved+` AND COALESCE(expanded,false)=false`, tid); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var kind, dom, netStr, val string

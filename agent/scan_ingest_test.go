@@ -623,3 +623,33 @@ func TestScanIngestNmapFilteredInconclusive(t *testing.T) {
 		}
 	})
 }
+
+func TestScanIngestKatanaJSONL(t *testing.T) {
+	content := `{"request":{"method":"GET","endpoint":"https://app.example.com/api/users?page=2"},"response":{"status_code":200}}
+{"request":{"method":"POST","endpoint":"https://app.example.com/api/login"},"response":{"status_code":401}}
+not json
+`
+	s := parseScan(t, "katana-jsonl", content)
+	checkScanFacts(t, s)
+	if s.Events != 2 || len(s.Assets) != 2 || len(s.Facts) != 2 || s.Skipped != 1 {
+		t.Fatalf("katana counters: events=%d assets=%d facts=%d skipped=%d", s.Events, len(s.Assets), len(s.Facts), s.Skipped)
+	}
+	if s.Assets[0].URL != "https://app.example.com/api/users?page=2" || s.Assets[0].StatusCode == nil || *s.Assets[0].StatusCode != 200 {
+		t.Fatalf("katana asset %+v", s.Assets[0])
+	}
+}
+
+func TestScanIngestDalfoxArray(t *testing.T) {
+	content := `[{"type":"V","severity":"High","method":"GET","url":"https://app.example.com/search?q=x","payload":"<svg/onload=alert(1)>","evidence":"reflected","message":"verified"},{"type":"R","severity":"Medium","method":"GET","url":"https://app.example.com/page","payload":"\"><script>alert(1)</script>","evidence":"reflected"}]`
+	s := parseScan(t, "dalfox-json", content)
+	checkScanFacts(t, s)
+	if s.Events != 2 || len(s.Facts) != 2 {
+		t.Fatalf("dalfox counters: events=%d facts=%d skipped=%d", s.Events, len(s.Facts), s.Skipped)
+	}
+	if len(s.Notable["results"]) != 2 {
+		t.Fatalf("dalfox notable = %v", s.Notable["results"])
+	}
+	if !strings.Contains(s.Facts[0].Summary, "unverified scanner result") {
+		t.Fatalf("dalfox summary = %q", s.Facts[0].Summary)
+	}
+}

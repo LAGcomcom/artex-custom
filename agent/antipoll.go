@@ -148,8 +148,12 @@ func classifyPollCall(toolName, inputJSON string) pollCall {
 		return pollCall{sleep: true}
 	case "Bash":
 		return classifyBashPoll(inputJSON)
-	case "WebFetch":
+	case "WebFetch", "http_request", "authz_diff", "param_probe", "race_probe", "upload_probe", "waf_fingerprint", "js_surface", "openapi_ingest":
 		return classifyWebFetchPoll(inputJSON)
+	case "chain_run":
+		// A chain run is a sequence of requests: two identical calls are the same
+		// probe, while from_step/vars make a resumption a different call.
+		return pollCall{sig: "chain_run:" + canonicalToolInput(inputJSON), requireHash: true}
 	}
 	if toolName == executeExtraToolName || platformToolResetsPoll(toolName) {
 		return pollCall{reset: true}
@@ -159,7 +163,7 @@ func classifyPollCall(toolName, inputJSON string) pollCall {
 
 func builtinPollTool(name string) bool {
 	switch name {
-	case "Sleep", "Bash", "WebFetch":
+	case "Sleep", "Bash", "WebFetch", "http_request", "authz_diff", "param_probe", "race_probe", "upload_probe", "waf_fingerprint", "js_surface", "openapi_ingest", "chain_run":
 		return true
 	default:
 		return false

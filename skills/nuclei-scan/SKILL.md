@@ -1,6 +1,11 @@
 ---
 name: nuclei-scan
 description: "Invoke this skill to run nuclei template scans on an authorized, in-scope target and turn the matches into evidence-backed facts: template detection of known CVEs, misconfigurations, exposures, default credentials and tech fingerprints, gated by program policy and severity, routed through the recording proxy, and ingested with ingest_scan_output (nuclei-jsonl) so the raw output never enters context. A nuclei match is a lead, not a finding until it is independently reproduced and bound to captured traffic."
+phase: [vuln]
+keywords: [nuclei, templates, scanner]
+requires_commands: [nuclei]
+requires_paths: [/opt/nuclei-templates]
+
 ---
 
 # nuclei-scan: template detection under program-policy gates
@@ -9,6 +14,9 @@ nuclei (projectdiscovery/nuclei, pinned **v3.11.1** at `/usr/local/bin/nuclei`) 
 target against a large library of YAML templates and emits one structured JSON object per
 match. The community templates are **baked into the image** at `/opt/nuclei-templates`
 (pinned, pointed to by `NUCLEI_TEMPLATES_DIR`); nuclei does **not** fetch them at runtime.
+Before the first scan, verify the actual worker: `command -v nuclei && nuclei -version`
+and `test -r /opt/nuclei-templates`. If either fails, this skill is not available in that
+worker — report the missing capability instead of running a scan with no templates.
 
 Use nuclei for **breadth** over known issues — a wide sweep that says "these template
 signatures fired on this host". Keep the single-purpose tools (httpx, the HTTP custom tool,

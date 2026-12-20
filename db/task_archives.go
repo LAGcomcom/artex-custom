@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	TaskArchiveFormatVersion       = 3
+	TaskArchiveFormatVersion       = 4
 	TaskArchiveLegacyFormatVersion = 1
 	TaskArchiveLLMRecordsPath      = "database/llm_records.ndjson"
 )
@@ -46,6 +46,10 @@ var (
 	ErrTaskArchiveState          = errors.New("task archive state does not allow this operation")
 	ErrTaskArchiveDeleteBlocked  = errors.New("task archive is required by another archive")
 	ErrTaskArchiveFormatMismatch = errors.New("task archive format is not supported")
+	// ErrTaskArchiveSecretKeyMismatch means the package's secrets were sealed
+	// with a key other than this instance's ARTEX_SECRET_KEY, so restoring the
+	// rows would silently bring back ciphertext nothing can open.
+	ErrTaskArchiveSecretKeyMismatch = errors.New("archive sealed with a different secret key; restore with the original ARTEX_SECRET_KEY or re-export")
 )
 
 // TaskArchive is the compact PostgreSQL record retained while a task is cold.
@@ -145,6 +149,10 @@ type TaskArchiveSnapshot struct {
 	StreamedTables    map[string]string          `json:"streamed_tables,omitempty"`
 	DataCounts        map[string]int64           `json:"data_counts"`
 	AggregateStats    map[string]any             `json:"aggregate_stats"`
+	// SecretKeyID identifies the secret key the archive's sealed values were
+	// written with (see SecretKeyID). Optional: packages written before it
+	// existed omit it and are checked against their first sealed value instead.
+	SecretKeyID string `json:"secret_key_id,omitempty"`
 }
 
 func scanTaskArchive(sc interface{ Scan(...any) error }) (*TaskArchive, error) {
@@ -634,6 +642,29 @@ func (d *DB) snapshotTaskArchive(taskID int64, llmRecords io.Writer) (*TaskArchi
 		{"intercept_pending", `SELECT * FROM intercept_pending WHERE COALESCE(task_id,'')=$1 ORDER BY id`, []any{strconv.FormatInt(taskID, 10)}},
 		{"side_question_sessions", `SELECT * FROM side_question_sessions WHERE task_id=$1 ORDER BY session_key`, []any{taskID}},
 		{"side_question_requests", `SELECT r.* FROM side_question_requests r JOIN side_question_sessions s ON s.session_key=r.session_key WHERE s.task_id=$1 ORDER BY r.ordinal`, []any{taskID}},
+		// Campaign tables (format 4). Each is scoped by its own key: most are
+		// task_id, task_plan_todos is keyed by the exploration, and the two child
+		// tables are reached through their parent because they carry no task_id.
+		// Keyed by the exploration, so this query takes one argument: an unused
+		// task_id parameter would leave $1 without a type and PostgreSQL rejects
+		// the whole statement (42P18).
+		{"task_plan_todos", `SELECT * FROM task_plan_todos WHERE exploration_id=$1`, []any{expID}},
+		{"task_phases", `SELECT * FROM task_phases WHERE task_id=$1 ORDER BY phase`, []any{taskID}},
+		{"task_credentials", `SELECT * FROM task_credentials WHERE task_id=$1 ORDER BY id`, []any{taskID}},
+		{"task_attack_entities", `SELECT * FROM task_attack_entities WHERE task_id=$1 ORDER BY id`, []any{taskID}},
+		{"task_attack_edges", `SELECT * FROM task_attack_edges WHERE task_id=$1 ORDER BY id`, []any{taskID}},
+		{"task_attack_paths", `SELECT * FROM task_attack_paths WHERE task_id=$1 ORDER BY id`, []any{taskID}},
+		{"task_attack_steps", `SELECT step.* FROM task_attack_steps step JOIN task_attack_paths path ON path.id=step.path_id WHERE path.task_id=$1 ORDER BY step.path_id,step.seq`, []any{taskID}},
+		{"task_loot", `SELECT * FROM task_loot WHERE task_id=$1 ORDER BY id`, []any{taskID}},
+		{"task_sessions", `SELECT * FROM task_sessions WHERE task_id=$1 ORDER BY id`, []any{taskID}},
+		{"task_pivots", `SELECT * FROM task_pivots WHERE task_id=$1 ORDER BY id`, []any{taskID}},
+		{"task_protocol_evidence", `SELECT * FROM task_protocol_evidence WHERE task_id=$1 ORDER BY id`, []any{taskID}},
+		{"finding_protocol_bindings", `SELECT binding.* FROM finding_protocol_bindings binding JOIN task_protocol_evidence evidence ON evidence.id=binding.evidence_id WHERE evidence.task_id=$1 ORDER BY binding.finding_id,binding.position,binding.id`, []any{taskID}},
+		{"task_authz_matrix", `SELECT * FROM task_authz_matrix WHERE task_id=$1 ORDER BY id`, []any{taskID}},
+		{"task_http_identities", `SELECT * FROM task_http_identities WHERE task_id=$1 ORDER BY id`, []any{taskID}},
+		{"task_webshells", `SELECT * FROM task_webshells WHERE task_id=$1 ORDER BY id`, []any{taskID}},
+		{"task_arsenal_hits", `SELECT * FROM task_arsenal_hits WHERE task_id=$1 ORDER BY id`, []any{taskID}},
+		{"task_chain_vars", `SELECT * FROM task_chain_vars WHERE task_id=$1 ORDER BY chain_id,target,name`, []any{taskID}},
 		{"assets", `SELECT asset.* FROM assets asset WHERE asset.id IN (` + archiveAssetIDsQuery() + `) ORDER BY asset.id`, []any{taskID, expID}},
 	}
 	counts := make(map[string]int64, len(queries))
@@ -692,7 +723,7 @@ func (d *DB) snapshotTaskArchive(taskID int64, llmRecords io.Writer) (*TaskArchi
 		FormatVersion: TaskArchiveFormatVersion, CreatedAt: time.Now().UTC(), TaskID: taskID,
 		ExplorationID: expID, SourceTaskIDs: sources, Hosts: hosts, ExclusiveHosts: exclusiveHosts,
 		ExclusiveAssetIDs: exclusiveAssetIDs, Tables: tables, StreamedTables: streamedTables,
-		DataCounts: counts, AggregateStats: stats,
+		DataCounts: counts, AggregateStats: stats, SecretKeyID: SecretKeyID(),
 	}
 	return snapshot, tx.Commit()
 }

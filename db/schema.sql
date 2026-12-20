@@ -779,6 +779,32 @@ WHERE t.active_llm_profile_id IS NULL
   AND t.llm_profile_id IS NOT NULL
   AND EXISTS (SELECT 1 FROM task_llm_profiles x WHERE x.task_id=t.id AND x.profile_id=t.llm_profile_id);
 
+-- Asset collections: an explicit, frozen membership list of assets, named by the
+-- query that produced it. Unlike a company (a scope RULE with single ownership via
+-- assets.company_id), a collection stores members in asset_collection_members and
+-- never changes attribution. Produced by the FOFA asset sync and attachable to a
+-- task as its test target (task_scope kind='collection').
+CREATE TABLE IF NOT EXISTS asset_collections (
+    id         BIGSERIAL PRIMARY KEY,
+    name       TEXT NOT NULL,
+    nkey       TEXT NOT NULL UNIQUE,
+    query      TEXT NOT NULL DEFAULT '',
+    source     TEXT NOT NULL DEFAULT 'fofa',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+DROP TRIGGER IF EXISTS trg_asset_collections_upd ON asset_collections;
+CREATE TRIGGER trg_asset_collections_upd BEFORE UPDATE ON asset_collections
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE IF NOT EXISTS asset_collection_members (
+    collection_id BIGINT NOT NULL REFERENCES asset_collections(id) ON DELETE CASCADE,
+    asset_id      BIGINT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    added_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (collection_id, asset_id)
+);
+CREATE INDEX IF NOT EXISTS idx_collection_members_asset ON asset_collection_members(asset_id);
+
 -- Task test scope (the asset-coverage denominator; coverage scope, not enforced).
 --   Auto-filled (source='auto'): insertAssets' top level adds a conservative scope per asset type explicitly
 --     inserted by the worker (root_domain→root_domain, subdomain/service/endpoint→subdomain(host), ip→ip);
@@ -789,7 +815,7 @@ WHERE t.active_llm_profile_id IS NULL
 CREATE TABLE IF NOT EXISTS task_scope (
     id          BIGSERIAL PRIMARY KEY,
     task_id     BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-    kind        TEXT NOT NULL CHECK (kind IN ('company','root_domain','subdomain','ip','cidr','icp','keyword','app')),
+    kind        TEXT NOT NULL CHECK (kind IN ('company','root_domain','subdomain','ip','cidr','icp','keyword','app','collection')),
     company_id  BIGINT REFERENCES companies(id) ON DELETE CASCADE,  -- kind='company'
     domain      TEXT,          -- root_domain / subdomain
     net         CIDR,          -- ip / cidr
@@ -803,16 +829,26 @@ ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS expanded BOOLEAN NOT NULL DEFAUL
 ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS approved_by_operator BOOLEAN NOT NULL DEFAULT FALSE;
 -- Old database upgrade: expand task scope to match the company scope's single-textbox recognition capability.
 ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS value TEXT;
+-- A collection is an explicit member list, not a scope rule: the row carries only
+-- the reference, and task_scope→assets matching joins asset_collection_members.
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS collection_id BIGINT REFERENCES asset_collections(id) ON DELETE CASCADE;
 ALTER TABLE task_scope DROP CONSTRAINT IF EXISTS task_scope_kind_check;
 ALTER TABLE task_scope ADD CONSTRAINT task_scope_kind_check
-    CHECK (kind IN ('company','root_domain','subdomain','ip','cidr','icp','keyword','app'));
+    CHECK (kind IN ('company','root_domain','subdomain','ip','cidr','icp','keyword','app','collection'));
 -- Dedup: the same scope entry is stored only once per task (auto-fill bulk inserts rely on it for idempotence).
 DROP INDEX IF EXISTS uq_task_scope;
+-- collection_id is part of the key: a collection row carries nothing but the
+-- reference, so without it a task could hold only one collection (0055 rebuilt
+-- the index on existing databases).
 CREATE UNIQUE INDEX IF NOT EXISTS uq_task_scope_v2 ON task_scope(
-    task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''));
+    task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''),
+    COALESCE(collection_id,0));
 CREATE INDEX IF NOT EXISTS idx_ts_domain  ON task_scope(domain) WHERE kind IN ('root_domain','subdomain');
 CREATE INDEX IF NOT EXISTS idx_ts_net     ON task_scope USING GIST(net inet_ops) WHERE kind IN ('ip','cidr');
 CREATE INDEX IF NOT EXISTS idx_ts_company ON task_scope(company_id) WHERE kind = 'company';
+-- One row per collection per task (also enforced by uq_task_scope_v2's collection_id term).
+CREATE UNIQUE INDEX IF NOT EXISTS uq_task_scope_collection ON task_scope(task_id, collection_id) WHERE kind = 'collection';
+CREATE INDEX IF NOT EXISTS idx_ts_collection ON task_scope(collection_id) WHERE kind = 'collection';
 
 -- Egress materialized from an operator-approved company grant. The sandbox
 -- proxy reads this table, not live company inventory, so writes the planner can
@@ -828,6 +864,86 @@ CREATE TABLE IF NOT EXISTS task_scope_egress (
 CREATE INDEX IF NOT EXISTS idx_task_scope_egress_company ON task_scope_egress(company_id);
 
 -- =====================================================================
+-- ---------------------------------------------------------------------
+-- D2. Task campaign tables shipped by migrations 0048-0053. schema.sql is the
+-- empty-database path as well, so every table a fresh install needs lives here
+-- too; the migrations stay for databases that already exist.
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS task_phases (
+    task_id      BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    phase        TEXT NOT NULL CHECK (phase IN ('recon','surface','vuln','exploit','post','report')),
+    status       TEXT NOT NULL DEFAULT 'pending'
+                 CHECK (status IN ('pending','active','done','skipped')),
+    gate         JSONB NOT NULL DEFAULT '{}',
+    evidence     JSONB NOT NULL DEFAULT '[]',
+    skip_reason  TEXT NOT NULL DEFAULT '',
+    entered_at   TIMESTAMPTZ,
+    completed_at TIMESTAMPTZ,
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (task_id, phase)
+);
+
+CREATE TABLE IF NOT EXISTS task_http_identities (
+    id         BIGSERIAL PRIMARY KEY,
+    task_id    BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL,
+    base_url   TEXT NOT NULL DEFAULT '',
+    material   TEXT NOT NULL DEFAULT '',
+    source     TEXT NOT NULL DEFAULT 'agent',
+    note       TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (task_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS task_webshells (
+    id            BIGSERIAL PRIMARY KEY,
+    task_id       BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    url           TEXT NOT NULL,
+    shell_type    TEXT NOT NULL DEFAULT 'antsword' CHECK (shell_type IN (
+                    'antsword','behinder','godzilla','webshell','custom')),
+    password      TEXT NOT NULL DEFAULT '',
+    key           TEXT NOT NULL DEFAULT '',
+    param_name    TEXT NOT NULL DEFAULT '',
+    host          TEXT NOT NULL DEFAULT '',
+    privilege     TEXT NOT NULL DEFAULT '',
+    status        TEXT NOT NULL DEFAULT 'untested' CHECK (status IN ('alive','dead','untested')),
+    last_checked_at TIMESTAMPTZ,
+    evidence_node_id BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    notes         TEXT NOT NULL DEFAULT '',
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (task_id, url, shell_type)
+);
+
+CREATE TABLE IF NOT EXISTS task_arsenal_hits (
+    id            BIGSERIAL PRIMARY KEY,
+    task_id       BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    arsenal_id    TEXT NOT NULL,
+    name          TEXT NOT NULL DEFAULT '',
+    stack         TEXT NOT NULL DEFAULT '',
+    target        TEXT NOT NULL DEFAULT '',
+    payload       TEXT NOT NULL DEFAULT '',
+    result        TEXT NOT NULL DEFAULT 'unknown' CHECK (result IN ('worked','failed','unknown')),
+    evidence      TEXT NOT NULL DEFAULT '',
+    evidence_node_id BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    notes         TEXT NOT NULL DEFAULT '',
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (task_id, arsenal_id, target)
+);
+
+CREATE TABLE IF NOT EXISTS task_chain_vars (
+    task_id    BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    chain_id   TEXT NOT NULL,
+    target     TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    value      TEXT NOT NULL,
+    source     TEXT NOT NULL DEFAULT 'agent',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (task_id, chain_id, target, name)
+);
+
 -- E. Agents / prompt templates / variable catalog
 -- =====================================================================
 CREATE TABLE IF NOT EXISTS agents (
@@ -1742,3 +1858,275 @@ CREATE INDEX IF NOT EXISTS idx_coverage_frontier_task_state ON coverage_frontier
 CREATE INDEX IF NOT EXISTS idx_coverage_frontier_task_asset ON coverage_frontier(task_id, state, asset_id);
 CREATE UNIQUE INDEX IF NOT EXISTS coverage_ledger_task_cell_uidx ON coverage_ledger(task_id, surface, risk_area, vector);
 CREATE UNIQUE INDEX IF NOT EXISTS coverage_frontier_task_cell_uidx ON coverage_frontier(task_id, surface, risk_area, actor, vector);
+
+-- =====================================================================
+-- N. Attack state (campaign layer, part 1)
+--
+-- The task's third graph: what the engagement owns right now. The asset graph
+-- answers "what exists", the exploration graph answers "what did we try and
+-- learn", and this graph answers "what do we hold": hosts, services, identities,
+-- credentials, sessions, privileges and pivots. Task-scoped by design; a global
+-- asset never carries another task's foothold.
+--
+-- Secrets never live here: a credential entity stores only the task_credentials
+-- id plus non-secret metadata (type/username/domain/privilege).
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS task_attack_entities (
+    id               BIGSERIAL PRIMARY KEY,
+    task_id          BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    kind             TEXT NOT NULL CHECK (kind IN (
+                       'host','service','identity','credential','session','privilege','pivot','cloud_role')),
+    entity_key       TEXT NOT NULL,
+    label            TEXT NOT NULL DEFAULT '',
+    asset_id         BIGINT REFERENCES assets(id) ON DELETE SET NULL,
+    credential_id    BIGINT REFERENCES task_credentials(id) ON DELETE SET NULL,
+    props            JSONB NOT NULL DEFAULT '{}',
+    confidence       TEXT NOT NULL DEFAULT 'observed'
+                     CHECK (confidence IN ('observed','inferred')),
+    evidence_node_id BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (task_id, kind, entity_key),
+    CONSTRAINT ck_attack_entity_credential CHECK (kind <> 'credential' OR credential_id IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS idx_attack_entities_task  ON task_attack_entities(task_id, kind);
+CREATE INDEX IF NOT EXISTS idx_attack_entities_asset ON task_attack_entities(asset_id) WHERE asset_id IS NOT NULL;
+DROP TRIGGER IF EXISTS trg_attack_entities_upd ON task_attack_entities;
+CREATE TRIGGER trg_attack_entities_upd BEFORE UPDATE ON task_attack_entities
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE IF NOT EXISTS task_attack_edges (
+    id               BIGSERIAL PRIMARY KEY,
+    task_id          BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    src_id           BIGINT NOT NULL REFERENCES task_attack_entities(id) ON DELETE CASCADE,
+    dst_id           BIGINT NOT NULL REFERENCES task_attack_entities(id) ON DELETE CASCADE,
+    rel              TEXT NOT NULL CHECK (rel IN (
+                       'runs_on','has_service','authenticates_as','has_session',
+                       'holds_privilege','pivots_to','member_of','trusts',
+                       'reachable_from','exploits')),
+    props            JSONB NOT NULL DEFAULT '{}',
+    confidence       TEXT NOT NULL DEFAULT 'observed'
+                     CHECK (confidence IN ('observed','inferred')),
+    evidence_node_id BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (task_id, src_id, rel, dst_id)
+);
+CREATE INDEX IF NOT EXISTS idx_attack_edges_src ON task_attack_edges(task_id, src_id);
+CREATE INDEX IF NOT EXISTS idx_attack_edges_dst ON task_attack_edges(task_id, dst_id);
+DROP TRIGGER IF EXISTS trg_attack_edges_upd ON task_attack_edges;
+CREATE TRIGGER trg_attack_edges_upd BEFORE UPDATE ON task_attack_edges
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- Campaign layer, part 2: persisted attack paths. A path is a campaign
+-- hypothesis as ordered steps; preconditions/effects are string predicates
+-- ("entity:<key>" or "finding:<vulnclass>"). Stored, not in planner memory, so
+-- multi-step chains survive restarts and worker turnover.
+CREATE TABLE IF NOT EXISTS task_attack_paths (
+    id          BIGSERIAL PRIMARY KEY,
+    task_id     BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    goal_id     BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    name        TEXT NOT NULL,
+    objective   TEXT NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','achieved','abandoned')),
+    priority    INT NOT NULL DEFAULT 0,
+    created_by  TEXT NOT NULL DEFAULT 'planner' CHECK (created_by IN ('planner','operator')),
+    confidence  TEXT NOT NULL DEFAULT 'inferred' CHECK (confidence IN ('observed','inferred')),
+    notes       TEXT NOT NULL DEFAULT '',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_attack_paths_task ON task_attack_paths(task_id, status, priority DESC);
+
+CREATE TABLE IF NOT EXISTS task_attack_steps (
+    id               BIGSERIAL PRIMARY KEY,
+    path_id          BIGINT NOT NULL REFERENCES task_attack_paths(id) ON DELETE CASCADE,
+    seq              INT NOT NULL,
+    title            TEXT NOT NULL,
+    action           TEXT NOT NULL,
+    preconditions    JSONB NOT NULL DEFAULT '[]',
+    effects          JSONB NOT NULL DEFAULT '[]',
+    status           TEXT NOT NULL DEFAULT 'pending'
+                     CHECK (status IN ('pending','ready','running','done','failed','skipped')),
+    intent_id        BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    evidence_node_id BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    notes            TEXT NOT NULL DEFAULT '',
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (path_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_attack_steps_path ON task_attack_steps(path_id, seq);
+
+-- =====================================================================
+-- O. Campaign layer, parts 3-7 (loot / sessions / pivots / authz matrix)
+--
+-- 0040 and 0041 gave the task an attack state and persisted paths. These
+-- four tables give that state something to execute against: the material it
+-- collected (loot), the footholds it holds (sessions), how it reaches the
+-- next network (pivots), and the authorization matrix a BOLA/BFLA report
+-- needs (authz matrix). All task-scoped; secrets stay sealed at rest.
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS task_loot (
+    id               BIGSERIAL PRIMARY KEY,
+    task_id          BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    kind             TEXT NOT NULL CHECK (kind IN (
+                       'password','ntlm','netntlm','sha1','sha512','kerberos_ticket',
+                       'ssh_key','certificate','cookie','token','api_key','other')),
+    host             TEXT NOT NULL DEFAULT '',
+    domain           TEXT NOT NULL DEFAULT '',
+    username         TEXT NOT NULL DEFAULT '',
+    value            TEXT NOT NULL DEFAULT '',
+    value_hash       TEXT NOT NULL DEFAULT '',
+    source           TEXT NOT NULL DEFAULT 'agent' CHECK (source IN ('user','agent')),
+    usable_for       TEXT NOT NULL DEFAULT '',
+    note             TEXT NOT NULL DEFAULT '',
+    evidence_node_id BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (task_id, kind, host, domain, username, value_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_task_loot_task ON task_loot(task_id, kind);
+CREATE INDEX IF NOT EXISTS idx_task_loot_host ON task_loot(task_id, host) WHERE host <> '';
+DROP TRIGGER IF EXISTS trg_task_loot_upd ON task_loot;
+CREATE TRIGGER trg_task_loot_upd BEFORE UPDATE ON task_loot
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE IF NOT EXISTS task_sessions (
+    id               BIGSERIAL PRIMARY KEY,
+    task_id          BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    proto            TEXT NOT NULL CHECK (proto IN (
+                       'ssh','smb','winrm','rdp','ldap','mssql','mysql','postgres',
+                       'redis','vnc','http','shell')),
+    host             TEXT NOT NULL,
+    port             INT NOT NULL DEFAULT 0,
+    identity         TEXT NOT NULL DEFAULT '',
+    credential_id    BIGINT REFERENCES task_credentials(id) ON DELETE SET NULL,
+    loot_id          BIGINT REFERENCES task_loot(id) ON DELETE SET NULL,
+    shell_session_id TEXT NOT NULL DEFAULT '',
+    privilege        TEXT NOT NULL DEFAULT '',
+    status           TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','closed','lost')),
+    evidence_node_id BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    notes            TEXT NOT NULL DEFAULT '',
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (task_id, proto, host, port, identity)
+);
+CREATE INDEX IF NOT EXISTS idx_task_sessions_task ON task_sessions(task_id, status);
+CREATE INDEX IF NOT EXISTS idx_task_sessions_host ON task_sessions(task_id, host);
+DROP TRIGGER IF EXISTS trg_task_sessions_upd ON task_sessions;
+CREATE TRIGGER trg_task_sessions_upd BEFORE UPDATE ON task_sessions
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE IF NOT EXISTS task_pivots (
+    id               BIGSERIAL PRIMARY KEY,
+    task_id          BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    from_host        TEXT NOT NULL,
+    to_cidr          TEXT NOT NULL,
+    method           TEXT NOT NULL DEFAULT 'socks'
+                     CHECK (method IN ('socks','ssh','vpn','route','proxy','session')),
+    proxy            TEXT NOT NULL DEFAULT '',
+    via_session_id   BIGINT REFERENCES task_sessions(id) ON DELETE SET NULL,
+    status           TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','stale','closed')),
+    evidence_node_id BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    notes            TEXT NOT NULL DEFAULT '',
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (task_id, from_host, to_cidr, method)
+);
+CREATE INDEX IF NOT EXISTS idx_task_pivots_task ON task_pivots(task_id, status);
+DROP TRIGGER IF EXISTS trg_task_pivots_upd ON task_pivots;
+CREATE TRIGGER trg_task_pivots_upd BEFORE UPDATE ON task_pivots
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE IF NOT EXISTS task_authz_matrix (
+    id                BIGSERIAL PRIMARY KEY,
+    task_id           BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    identity          TEXT NOT NULL,
+    method            TEXT NOT NULL DEFAULT 'GET',
+    url               TEXT NOT NULL,
+    status            INT NOT NULL DEFAULT 0,
+    verdict           TEXT NOT NULL DEFAULT 'unknown'
+                      CHECK (verdict IN ('allowed','denied','different','unknown')),
+    baseline_identity TEXT NOT NULL DEFAULT '',
+    object_owner      TEXT NOT NULL DEFAULT '',
+    finding_node_id   BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    evidence_node_id  BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    notes             TEXT NOT NULL DEFAULT '',
+    observed_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (task_id, identity, method, url)
+);
+CREATE INDEX IF NOT EXISTS idx_task_authz_task ON task_authz_matrix(task_id, url);
+CREATE INDEX IF NOT EXISTS idx_task_authz_verdict ON task_authz_matrix(task_id, verdict);
+
+-- Loot is held material like a credential: the attack state graph names it by
+-- "loot:<task_loot.id>" and links loot_id, so a hash the engagement cannot use
+-- yet still shows up in "what do we own".
+ALTER TABLE task_attack_entities ADD COLUMN IF NOT EXISTS loot_id BIGINT REFERENCES task_loot(id) ON DELETE SET NULL;
+ALTER TABLE task_attack_entities DROP CONSTRAINT IF EXISTS task_attack_entities_kind_check;
+ALTER TABLE task_attack_entities DROP CONSTRAINT IF EXISTS ck_attack_entity_kind;
+ALTER TABLE task_attack_entities ADD CONSTRAINT ck_attack_entity_kind CHECK (kind IN (
+    'host','service','identity','credential','session','privilege','pivot','cloud_role','loot'));
+ALTER TABLE task_attack_entities DROP CONSTRAINT IF EXISTS ck_attack_entity_credential;
+ALTER TABLE task_attack_entities ADD CONSTRAINT ck_attack_entity_credential
+    CHECK (kind <> 'credential' OR credential_id IS NOT NULL);
+ALTER TABLE task_attack_entities DROP CONSTRAINT IF EXISTS ck_attack_entity_loot;
+ALTER TABLE task_attack_entities ADD CONSTRAINT ck_attack_entity_loot
+    CHECK (kind <> 'loot' OR loot_id IS NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_attack_entities_loot ON task_attack_entities(loot_id) WHERE loot_id IS NOT NULL;
+
+-- =====================================================================
+-- P. Campaign layer, part 8: protocol evidence
+--
+-- traffic_evidence_snapshots is HTTP-only (url/method/status/req_head/resp_head).
+-- An SMB session, an LDAP bind, a Kerberos exchange or a database login produce
+-- no HTTP exchange, so a finding resting on one could only cite a fact. This is
+-- the protocol-shaped sibling: the tool, the exact command and the transcript,
+-- sealed at rest because a transcript can carry a bind password or a session key.
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS task_protocol_evidence (
+    id               BIGSERIAL PRIMARY KEY,
+    task_id          BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    proto            TEXT NOT NULL CHECK (proto IN (
+                       'tcp','udp','smb','ldap','kerberos','dns','ssh','rdp','winrm',
+                       'mssql','mysql','postgres','redis','ftp','smtp','snmp','other')),
+    host             TEXT NOT NULL DEFAULT '',
+    port             INT NOT NULL DEFAULT 0,
+    tool             TEXT NOT NULL DEFAULT '',
+    command          TEXT NOT NULL DEFAULT '',
+    transcript       TEXT NOT NULL DEFAULT '',
+    transcript_hash  TEXT NOT NULL DEFAULT '',
+    exit_code        INT,
+    captured_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    evidence_node_id BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    notes            TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_protocol_evidence_task ON task_protocol_evidence(task_id, proto);
+CREATE INDEX IF NOT EXISTS idx_protocol_evidence_host ON task_protocol_evidence(task_id, host);
+-- The same capture recorded twice is one row: the sealed transcript has a random
+-- nonce and cannot be the uniqueness key, so its plaintext digest is.
+CREATE UNIQUE INDEX IF NOT EXISTS protocol_evidence_task_hash_uidx
+    ON task_protocol_evidence(task_id, transcript_hash);
+
+CREATE TABLE IF NOT EXISTS finding_protocol_bindings (
+    id          BIGSERIAL PRIMARY KEY,
+    finding_id  BIGINT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+    evidence_id BIGINT NOT NULL REFERENCES task_protocol_evidence(id) ON DELETE CASCADE,
+    role        TEXT NOT NULL DEFAULT 'supporting',
+    note        TEXT NOT NULL DEFAULT '',
+    position    INTEGER NOT NULL DEFAULT 0,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (finding_id, evidence_id)
+);
+CREATE INDEX IF NOT EXISTS idx_finding_protocol_order ON finding_protocol_bindings(finding_id, position, id);
+
+-- =====================================================================
+-- Q. Planner plan scratchpad
+--
+-- The planner wakes in a fresh session each round; TodoWrite is the state it
+-- carries between wake-ups. This table keeps that list across a panel restart
+-- or a pause/resume instead of dropping it with the process.
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS task_plan_todos (
+    exploration_id BIGINT PRIMARY KEY REFERENCES explorations(id) ON DELETE CASCADE,
+    items          JSONB NOT NULL DEFAULT '[]'::jsonb,
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);

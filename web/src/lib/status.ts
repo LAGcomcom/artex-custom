@@ -118,6 +118,31 @@ const planning: Record<string, StatusMeta> = {
   needs_attention: { label: t("Planning needs attention"), tone: "red" },
 };
 
+// Campaign layer: attack-path step state, path state and the six-stage spine.
+// Kept here with the other domains so a step reads the same colour everywhere it
+// is rendered (paths tab, graph legend, phase strip).
+const attackStep: Record<string, StatusMeta> = {
+  pending: { label: t("Pending"), tone: "slate" },
+  ready: { label: t("Ready"), tone: "blue" },
+  running: { label: t("Running"), tone: "blue" },
+  done: { label: t("Done"), tone: "green" },
+  failed: { label: t("Failed"), tone: "red" },
+  skipped: { label: t("Skipped"), tone: "neutral" },
+};
+
+const attackPath: Record<string, StatusMeta> = {
+  active: { label: t("Active"), tone: "blue" },
+  achieved: { label: t("Achieved"), tone: "green" },
+  abandoned: { label: t("Abandoned"), tone: "slate" },
+};
+
+const phase: Record<string, StatusMeta> = {
+  pending: { label: t("Pending"), tone: "slate" },
+  active: { label: t("Active"), tone: "blue" },
+  done: { label: t("Done"), tone: "green" },
+  skipped: { label: t("Skipped"), tone: "neutral" },
+};
+
 const maps = {
   intent,
   task,
@@ -129,6 +154,9 @@ const maps = {
   node,
   delivery,
   planning,
+  attackStep,
+  attackPath,
+  phase,
 } as const;
 
 export type StatusDomain = keyof typeof maps;

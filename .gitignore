@@ -80,3 +80,13 @@ benchmark-results/
 
 # ignore local docker compose override
 /docker-compose.override.yml
+
+# local build workspace, image build contexts and deployment helpers
+/.build/
+/.local-deploy/
+
+# local test/build logs
+/*.log
+
+# generated reverse-workflow analysis output
+/skills-disabled/reverse-workflow/scripts/auto_analysis/

@@ -1,4 +1,7 @@
 *.bat text eol=crlf
+# Embedded SQL migrations are checksummed byte-for-byte by the migration runner:
+# a CRLF checkout changes every checksum and the binary refuses to start.
+*.sql text eol=lf
 *.sh  text eol=lf
 # Match the format emitted by go mod tidy on every platform.
 /go.mod text eol=lf

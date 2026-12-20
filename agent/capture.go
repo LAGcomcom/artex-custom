@@ -9,6 +9,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/refusal"
 	"github.com/Autumn-27/artex/sidequestion"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
@@ -188,7 +189,21 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 				}
 				flush() // flush any trailing thinking / non-final text
 				sum, detail := ev.Terminal.Text, ev.Terminal.Text
-				if sum == "" || ev.Terminal.Reason == harness.ReasonAbortedTools || ev.Terminal.Reason == harness.ReasonAbortedStreaming {
+				// A model that declines in prose answers with a normal message, so the
+				// turn looks like a completed one: no tool call, no refusal stop_reason.
+				// Mark it here, where every run's terminal text passes through, so the
+				// intent is not settled done (see RefusalProbe).
+				if m, declined := refusal.Classify(ev.Terminal.Text); declined {
+					if p := RefusalProbeFrom(ctx); p != nil {
+						p.Observe(m)
+						p.MarkBlocked()
+					}
+					if sum == "" || ev.Terminal.Reason == harness.ReasonAbortedTools || ev.Terminal.Reason == harness.ReasonAbortedStreaming {
+						sum, detail = terminalText(ctx, ev.Terminal, lastTool)
+					}
+					sum = "(run ended on a model decline: " + refusal.Summary(m) + "; the intent was not completed)"
+					detail = sum + "\n\n" + detail
+				} else if sum == "" || ev.Terminal.Reason == harness.ReasonAbortedTools || ev.Terminal.Reason == harness.ReasonAbortedStreaming {
 					sum, detail = terminalText(ctx, ev.Terminal, lastTool)
 				}
 				u := ev.Terminal.Usage // cumulative token usage for this session

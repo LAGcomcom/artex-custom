@@ -149,6 +149,8 @@ type DockerBackend struct {
 	tasks          map[string]*taskContainers
 	runtimeChecked bool
 	runtimeGVisor  bool
+	// caps caches the probed capabilities of cfg.WorkerImage by image digest.
+	caps *CapabilityCache
 	// hostRootMu guards cfg.HostWorkspaceRoot, cfg.HostAuditRoot and
 	// cfg.HostKeysRoot: tasks are set up concurrently and each setup may
 	// record a host root discovered from the runner's own mounts.
@@ -230,6 +232,7 @@ func NewDockerBackend(cfg DockerConfig) *DockerBackend {
 		cfg:   cfg,
 		http:  &http.Client{Transport: tr},
 		tasks: map[string]*taskContainers{},
+		caps:  NewCapabilityCache(),
 	}
 }
 
@@ -1298,6 +1301,11 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	// that never turns capture on is not recreated. A new capture token (the
 	// panel restarted) recreates a chained proxy, which holds the old one.
 	sh := scopeFingerprint(scopeDomains, scopeCIDRs, denyRules)
+	// The unrestricted-egress posture is part of the proxy spec: flipping it must
+	// recreate the proxy so the running containers match the new decision.
+	if EgressOpenAll() {
+		sh += "|egress_open=1"
+	}
 	extraHostsHash := extraHostsFingerprint(b.cfg.TaskExtraHosts)
 	if tc.capture {
 		sh += "|capture=" + b.cfg.CaptureUpstream + "|" + b.cfg.CaptureNet + "|" + tc.captureToken
@@ -1388,6 +1396,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			"ARTEX_TASK_ID=" + taskID,
 			"ARTEX_SCOPE_DOMAINS=" + strings.Join(scopeDomains, ","),
 			"ARTEX_SCOPE_CIDRS=" + strings.Join(scopeCIDRs, ","),
+			EnvEgressOpenAll + "=" + boolFlag(EgressOpenAll()),
 			"ARTEX_DENY_RULES=" + denyJSON,
 			fmt.Sprintf("ARTEX_PROXY_PORT=%d", DefaultProxyPort),
 			fmt.Sprintf("ARTEX_SOCKS_PORT=%d", DefaultSocksPort),

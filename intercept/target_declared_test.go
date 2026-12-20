@@ -26,6 +26,8 @@ func TestExtractDeclaredURLs(t *testing.T) {
 	}{
 		{"WebFetch", "WebFetch", raw(map[string]string{"url": " https://app.example.com/admin?x=1 "}), []string{"https://app.example.com/admin?x=1"}},
 		{"WebFetch without a target", "WebFetch", raw(map[string]string{"url": "http:///path"}), nil},
+		{"upload_probe names both URLs", "upload_probe", raw(map[string]string{"url": "https://app.example.com/upload", "verify_url": "https://cdn.example.com/verify/{filename}"}),
+			[]string{"https://app.example.com/upload", "https://cdn.example.com/verify/{filename}"}},
 		{"Bash, query kept", "Bash", raw(command("curl -s 'https://a.example.com/admin?x=1'")), []string{"https://a.example.com/admin?x=1"}},
 		{"Bash, two URLs", "Bash", raw(command("curl http://a.example.com/x && curl https://b.example.com:8443/y")),
 			[]string{"http://a.example.com/x", "https://b.example.com:8443/y"}},

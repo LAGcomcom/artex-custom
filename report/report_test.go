@@ -95,7 +95,9 @@ func TestMarkdownFindingQuality(t *testing.T) {
 		"- **Proof**: 2 bound traffic exchange(s)",
 		"**Confidence rationale**:\n\nthe 200 carries the victim's order body",
 		"**Counterevidence**:\n\nPATCH on the same id returned 403",
-		"**Detailed report:**\n\n## Overview\n\nclient-supplied header",
+		// The finding's own headings are demoted so they nest under the finding
+		// instead of competing with "## Findings" (see demoteHeadings).
+		"**Detailed report:**\n\n#### Overview\n\nclient-supplied header",
 		"- **Finding record**: #2",
 		"- **PoE level**: 0",
 		"- **Verification**: Unverified",
@@ -190,80 +192,79 @@ func TestStaleReportWarningOnBothSurfaces(t *testing.T) {
 	}
 }
 
-// A cut inside an open fence would swallow the truncation marker and every later
-// section (other findings included) into the stale code block. The cap has to land
-// on a balanced fence. Third party report on the same defect:
-// TestMarkdownDetailedReportFenceBalance in ChaosLabsInc/ARTEX.
-func TestMarkdownDetailedReportFenceBalance(t *testing.T) {
-	// An unclosed ```http fence that opens well before the 8 KiB cap and is still
-	// open where the body gets cut.
-	unclosed := "## Evidence\n\n```http\n" + strings.Repeat("GET /orders/7 HTTP/1.1\nHost: victim\n\n", 400)
-	if !unbalancedFence(strings.TrimSpace(unclosed[:reportMaxReportBytes])) {
-		t.Fatalf("fixture does not cut inside an open fence")
+// A detailed report too long for the findings section is moved to the appendix
+// whole, never cut. The old 8 KiB truncation lost text; the deliverable must
+// carry every byte the reporter wrote.
+func TestLongDetailedReportMovesToAppendix(t *testing.T) {
+	long := "## Overview\n\n" + strings.Repeat("GET /orders/7 HTTP/1.1\nHost: victim\n\n", 600) + "TAIL-MARKER\n"
+	if utf8.RuneCountInString(long) <= reportInlineBudget {
+		t.Fatalf("fixture is not over the inline budget: %d runes", utf8.RuneCountInString(long))
 	}
 	rows := map[int64]db.FindingQuality{
-		1: {FindingMeta: db.FindingMeta{ID: 1}, PoeLevel: 3, VerificationStatus: db.VerificationVerified, Report: unclosed},
-		2: {FindingMeta: db.FindingMeta{ID: 2}, PoeLevel: 1, VerificationStatus: db.VerificationUnverified},
+		1: {FindingMeta: db.FindingMeta{ID: 1}, PoeLevel: 3, VerificationStatus: db.VerificationVerified, Report: long},
+		2: {FindingMeta: db.FindingMeta{ID: 2}, PoeLevel: 1, VerificationStatus: db.VerificationUnverified, Report: "short body"},
 	}
 	md := Markdown(Input{Title: "t", Findings: []*db.Node{reportNode(1, "high", "first"), reportNode(2, "low", "second")}, Quality: rows})
 
-	if n := strings.Count(md, "```"); n%2 != 0 {
-		t.Fatalf("report has %d fences (odd), so a code block is left open\n%s", n, md)
+	// Nothing is lost: the tail of the long body survives in the appendix.
+	if !strings.Contains(md, "TAIL-MARKER") {
+		t.Fatalf("the appendix dropped the end of the detailed report\n%s", md)
 	}
-	// The truncated body must be closed before the note, and the next finding must
-	// still render as a heading rather than as text inside a code block.
-	block := md[strings.Index(md, "**Detailed report:**"):strings.Index(md, "### 2.")]
-	if !strings.Contains(block, "_Detailed report truncated at 8 KiB") {
-		t.Fatalf("truncation note missing from the body block\n%s", block)
+	// The findings section points at the appendix instead of inlining it.
+	if !strings.Contains(md, "**Detailed report:** see Appendix A.") {
+		t.Errorf("missing the appendix pointer in the findings section\n%s", md)
 	}
-	if strings.Index(block, "\n```\n") > strings.Index(block, "_Detailed report truncated") {
-		t.Errorf("the fence is closed after the note, so the note stays inside the block\n%s", block)
+	if strings.Contains(md, "_Detailed report truncated") {
+		t.Errorf("the report still announces truncation")
 	}
-	if !strings.Contains(md, "### 2. [LOW] second") || !strings.Contains(md[strings.Index(md, "### 2."):], "- **PoE level**: 1") {
-		t.Errorf("the second finding did not survive the cut\n%s", md)
+	// The short body stays inline and the second finding still renders.
+	if !strings.Contains(md, "short body") {
+		t.Errorf("a body inside the budget was moved to the appendix")
 	}
-
-	// A body with no fence at all must not gain one.
-	plain := strings.Repeat("word ", 3000)
-	if out := detailedReport(plain, "**Detailed report:**"); strings.Contains(out, "```") {
-		t.Errorf("a fence-free body gained a fence\n%s", out)
+	if !strings.Contains(md, "### 2. [LOW] second") {
+		t.Errorf("the second finding did not survive\n%s", md)
 	}
-	// A body that ends with a closed fence stays as it is.
-	closed := "## Overview\n\n```\nstill readable\n```\n" + strings.Repeat("trailer line\n", 700)
-	if out := detailedReport(closed, "**Detailed report:**"); strings.Count(out, "```")%2 != 0 {
-		t.Errorf("balanced body ended up unbalanced\n%s", out)
+	// The appendix section exists and names the finding it carries.
+	if !strings.Contains(md, "## Appendix A — full detailed reports") || !strings.Contains(md, "### A-A. Finding 1 — first") {
+		t.Errorf("the appendix section is missing or mislabelled\n%s", md)
+	}
+	// A report whose bodies all fit has no appendix at all.
+	fitting := Markdown(Input{Title: "t", Findings: []*db.Node{reportNode(2, "low", "second")}, Quality: map[int64]db.FindingQuality{
+		2: {FindingMeta: db.FindingMeta{ID: 2}, Report: "short body"},
+	}})
+	if strings.Contains(fitting, "Appendix A") {
+		t.Errorf("a report with no long body grew an appendix\n%s", fitting)
 	}
 }
 
-// The inlined detail body is capped so one finding cannot dominate the report,
-// and truncation never splits a multi-byte rune.
-func TestDetailedReportTruncation(t *testing.T) {
-	// A multi-byte rune straddling the cap must be dropped whole, never split.
-	big := strings.Repeat("a", reportMaxReportBytes-2) + "€" + strings.Repeat("b", 100)
-	got := detailedReport(big, "**Detailed report:**")
-	if !strings.Contains(got, "_Detailed report truncated at 8 KiB") {
-		t.Fatalf("missing truncation marker\n%s", got)
+// The findings export is the canonical per-finding document: it never shortens
+// the body, at any length.
+func TestDetailedReportFullIsUncapped(t *testing.T) {
+	big := strings.Repeat("a", reportInlineBudget+100) + strings.Repeat("b", 100)
+	out := detailedReportFull(big, "## Detailed Report")
+	if !strings.Contains(out, strings.Repeat("b", 100)) {
+		t.Errorf("export must not truncate the detailed report")
 	}
-	if !utf8.ValidString(got) {
-		t.Errorf("truncation produced invalid UTF-8")
-	}
-	if strings.Contains(got, "€") || strings.Contains(got, "bbbb") {
-		t.Errorf("truncation kept text past the cap")
-	}
-	// A rune fully inside the cap stays intact.
-	kept := detailedReport("€"+strings.Repeat("a", 10), "**Detailed report:**")
-	if !strings.Contains(kept, "€") {
-		t.Errorf("truncation dropped a rune inside the cap")
+	if !utf8.ValidString(out) {
+		t.Errorf("export produced invalid UTF-8")
 	}
 	if detailedReport("   ", "**Detailed report:**") != "" {
 		t.Errorf("empty body must render nothing")
 	}
-	// The findings export is the canonical per-finding document: it must never
-	// shorten the body the way the multi-finding task report does.
-	if out := detailedReportFull(big, "## Detailed Report"); !strings.Contains(out, strings.Repeat("b", 100)) {
-		t.Errorf("export must not truncate the detailed report")
+	if detailedReport("short", "**Detailed report:**") == "" {
+		t.Errorf("a body inside the budget must render inline")
 	}
 }
+
+// Appendix letters keep the cross-reference short: 1 → A, 26 → Z, 27 → AA.
+func TestAppendixLabel(t *testing.T) {
+	for n, want := range map[int]string{1: "A", 2: "B", 26: "Z", 27: "AA", 28: "AB", 52: "AZ", 53: "BA"} {
+		if got := appendixLabel(n); got != want {
+			t.Errorf("appendixLabel(%d) = %q, want %q", n, got, want)
+		}
+	}
+}
+
 
 // One finding must read the same in the task report and in the findings exports:
 // the proof-strength block comes from the same helpers.

@@ -161,7 +161,9 @@ type ToolSet struct {
 	statefulGuard      *intercept.StatefulTargetGuard
 	strictGateConstant *bool
 	worker             string
-	taskID             int64 // PG tasks.id; 0 when unknown (tests / orchestrator cross-task reads)
+	httpProxy          string // recording proxy for the Web attack tools; empty = direct
+	httpCACert         string // proxy CA path for the Web attack tools
+	taskID             int64  // PG tasks.id; 0 when unknown (tests / orchestrator cross-task reads)
 	// coverageDisabled mirrors tasks.coverage_enabled=false. Stored inverted so the
 	// zero value (all existing ToolSet constructions) means ENABLED — matching the
 	// DB default (true). When true: graphOverviewData drops the coverage block, the
@@ -578,6 +580,18 @@ func (t *ToolSet) overviewTaskFields(ctx context.Context) map[string]any {
 		out["task_credentials"] = creds
 		out["task_credentials_note"] = "test accounts for this task; use the matching entry for authenticated testing instead of registering a new account; entries with an empty password mean you must register that account first (strong unique password) and record it via save_task_credential; ALWAYS record accounts you register via save_task_credential"
 	}
+	// Attack state: what the engagement owns, as opposed to what it tried (the
+	// exploration graph). Injected for workers and the planner: a session or
+	// credential that is not recorded here does not exist for the next planning
+	// round, and the planner should prefer reusing held access over re-obtaining it.
+	if st := t.attackStateOverview(ctx); st != nil {
+		out["attack_state"] = st
+	}
+	// Phase: the task's current stage and what blocks leaving it. Nil for tasks
+	// with no phase rows, so old tasks render exactly as before.
+	if ph := t.phaseOverview(ctx); ph != nil {
+		out["phase"] = ph
+	}
 	return out
 }
 
@@ -684,6 +698,17 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	// behind planning=true so workers never receive pivot/close directives in
 	// renderWorkerGraphOverview.
 	if planning {
+		// Campaign layer: persisted attack paths with readiness computed against
+		// attack state. Empty until the planner creates the first path.
+		if paths := t.attackPathOverview(ctx); len(paths) > 0 {
+			out["attack_paths"] = paths
+		}
+		// Campaign layer: the material, footholds, reachability and access-control
+		// coverage behind the attack state's entity keys. Omitted until the task
+		// holds something, so a fresh task's overview does not grow four empty lists.
+		if campaign := t.campaignOverview(ctx); len(campaign) > 0 {
+			out["campaign"] = campaign
+		}
 		// Fetch authoritative open intents in SQL so active work is never masked by
 		// openIntentsCap (30) or by >300 finished intents in ListByKind.
 		openAll, openTotal, openErr := t.ts.NodesPage(db.NodeFilter{Kinds: []string{db.KindIntent}, States: []string{"open"}}, 1, 200)
@@ -717,6 +742,18 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 		// confirmed findings, observed surfaces, and credential metadata (no passwords).
 		credsMeta, _ := out["task_credentials"].([]map[string]any)
 		chains := perceiveUnlockedChains(factNodes, vulnNodes, activeIntents, credsMeta)
+		// The third graph's rules: a held session/credential/privilege is a
+		// stronger next-hop signal than a confirmed finding, because it is access
+		// the engagement can use now.
+		if t.ts != nil && t.taskID > 0 {
+			if st, err := t.ts.AttackState(t.taskID).Overview(ctx); err == nil {
+				chains = append(chains, perceiveAttackStateChains(st)...)
+			}
+		}
+		sortUnlockedChains(chains)
+		if len(chains) > maxUnlockedChains {
+			chains = chains[:maxUnlockedChains]
+		}
 		if len(chains) > 0 {
 			out["unlocked_chains"] = chains
 		}
@@ -1437,6 +1474,7 @@ func (t *ToolSet) nodeDetail() actool.CoreTool {
 type intentItem struct {
 	NotBefore    string            `json:"not_before"`
 	Summary      string            `json:"summary"`
+	Phase        string            `json:"phase"`
 	AssetIDs     []json.RawMessage `json:"asset_ids"`
 	ParentIDs    []json.RawMessage `json:"parent_ids"`
 	Priority     int               `json:"priority"`
@@ -1511,6 +1549,22 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 		return 0, err
 	}
 	payload := map[string]any{"summary": it.Summary}
+	// Phase binding: an intent belongs to the task's current phase. Empty defaults
+	// to the current phase; an explicit different phase is refused so a recon
+	// intent cannot be dispatched while the task is in exploit/report.
+	if t.ts != nil && t.phaseTaskID() > 0 {
+		if cur, _ := t.ts.CurrentTaskPhase(t.phaseTaskID()); cur != nil {
+			if it.Phase == "" {
+				payload["phase"] = cur.Phase
+			} else if it.Phase != cur.Phase {
+				return 0, fmt.Errorf("intent phase %q is not the current phase %q: add the intent for the current phase, or advance the phase with phase_control first", it.Phase, cur.Phase)
+			} else {
+				payload["phase"] = it.Phase
+			}
+		} else if it.Phase != "" {
+			payload["phase"] = it.Phase
+		}
+	}
 	if it.NotBefore != "" {
 		payload["not_before"] = it.NotBefore
 	}
@@ -3032,7 +3086,19 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		// cold-digest §6.1: restore folded cold nodes (digest body → members → detail).
 		t.expandDigest(),
 		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.listGoals(), t.upsertHypothesis(), t.recordCapability(), t.addIntent(), t.reportPlanningWait(), t.listPlanningContinuations(), t.proveGoal(), t.goalMet(),
+		// attack state: the planner reads "what we own" before choosing the next step.
+		t.stateQuery(),
+		// campaign layer: persisted paths and step gating.
+		t.createAttackPath(), t.listAttackPaths(), t.updateAttackStep(), t.updateAttackPath(),
+		// campaign layer, read side: the material, footholds, reachability and
+		// access-control cells a chain step must be planned against. The planner
+		// reads them every round through graph_overview's campaign block; these
+		// tools are the on-demand detail behind it.
+		t.lootList(), t.lootGet(), t.sessionList(), t.pivotList(), t.pivotGet(), t.authzMatrix(), t.evidenceList(),
 		t.killWorkTool(), t.steerWorkTool(),
+		// phase_control: the six-stage spine. Planner-only (and main agent below);
+		// workers never decide the engagement changed stage.
+		t.phaseControl(),
 		// report_finding: if the planner itself has confirmed a finding during
 		// situational assessment, it can register it directly (same tool as the worker's).
 		t.addFinding(),
@@ -3053,6 +3119,10 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		// list_untested_assets: query untested assets in this task's scope on demand
 		// (by type + paginated), and decide on supplementary testing yourself.
 		t.listUntestedAssets(),
+		// data_profile: read what a collected data file actually contains (a dump,
+		// a harvested output) as statistics, so "is this a real user table" is a
+		// measurement and not the planner's guess from a row count.
+		t.dataProfile(),
 	}
 }
 

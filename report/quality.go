@@ -165,63 +165,61 @@ func staleReportNotice(stale bool) string {
 	return "The evidence has changed; the detailed report needs updating.\n\n"
 }
 
-// reportMaxReportBytes caps the detailed report inlined into the task report, so
-// one finding cannot dominate a document that also has to list every other one.
-const reportMaxReportBytes = 8 << 10
+// reportInlineBudget is the soft budget for one finding's detailed report inside
+// the task report's main body. It is a layout budget, NOT a cap: a longer body is
+// rendered in full in Appendix A and the finding keeps a pointer to it. A
+// deliverable that silently shortens a finding's own report is worth less than
+// one that stays complete and moves the long part to the back, so nothing is ever
+// dropped — the earlier 8 KiB hard truncation lost text and is gone.
+//
+// The budget counts RUNES, not bytes. A Chinese report is three bytes per
+// character in UTF-8, so a byte budget moved a 3 000-character finding into the
+// appendix while the same text in English stayed inline. 12 000 runes is roughly
+// the old 8 KiB for English and treats every language the same.
+const reportInlineBudget = 12000
 
 // detailedReport renders the reporter-written body (overview / impact /
-// reproduction / evidence / fix), capped, for the task report. heading lets the
-// caller keep the document's own structure: the task report uses a bold label
-// (it is one block among many findings), the single-finding export uses an H2 so
-// the body stays a section like its siblings. Nothing is rendered when the body
-// was never written.
+// reproduction / evidence / fix) for the task report's main body when it fits the
+// inline budget, and returns "" when the body belongs in the appendix instead
+// (appendixReport renders that form). heading lets the caller keep the document's
+// own structure: the task report uses a bold label (it is one block among many
+// findings), the single-finding export uses an H2 so the body stays a section
+// like its siblings. Nothing is rendered when the body was never written.
 func detailedReport(body, heading string) string {
-	return detailedReportLimit(body, heading, reportMaxReportBytes)
+	s := strings.TrimSpace(body)
+	if s == "" || utf8.RuneCountInString(s) > reportInlineBudget {
+		return ""
+	}
+	// The body's own ## headings belong under the finding, not beside "## Findings".
+	return heading + "\n\n" + demoteHeadings(s, 2) + "\n\n"
 }
 
-// detailedReportFull renders the same body uncapped. The findings export is the
-// canonical per-finding document, so it must never silently shorten the report.
+// appendixReport renders the full body for the appendix. It is uncapped on
+// purpose: the appendix exists precisely so a long report can be delivered whole.
+func appendixReport(body string) string {
+	return demoteHeadings(strings.TrimSpace(body), 2)
+}
+
+// reportGoesToAppendix reports whether a body is too long for the main body and
+// therefore belongs in the appendix. Callers use it to decide between a pointer
+// line and the inlined body.
+func reportGoesToAppendix(body string) bool {
+	s := strings.TrimSpace(body)
+	return s != "" && utf8.RuneCountInString(s) > reportInlineBudget
+}
+
+// detailedReportFull renders the same body for the findings export, which is the
+// canonical per-finding document: nothing is ever shortened there and the body
+// keeps the structure its author gave it (an export is a document of its own,
+// so its headings are not nested under a list the way the task report's are).
 func detailedReportFull(body, heading string) string {
-	return detailedReportLimit(body, heading, 0)
-}
-
-func detailedReportLimit(body, heading string, limit int) string {
 	s := strings.TrimSpace(body)
 	if s == "" {
 		return ""
 	}
-	if limit > 0 && len(s) > limit {
-		cut := s[:limit]
-		for len(cut) > 0 && !utf8.ValidString(cut) {
-			cut = cut[:len(cut)-1] // never split a rune
-		}
-		cut = strings.TrimSpace(cut)
-		// Rune safety is not enough: a cut inside an open ``` fence would swallow the
-		// truncation note — and every section after it, other findings included — into
-		// the stale code block. Close the fence before the note so the rest of the
-		// document still parses as the document.
-		if unbalancedFence(cut) {
-			cut += "\n```"
-		}
-		return heading + "\n\n" + cut +
-			fmt.Sprintf("\n\n_Detailed report truncated at %d KiB; read the full text from the finding record._\n\n", limit>>10)
-	}
 	return heading + "\n\n" + s + "\n\n"
 }
 
-// unbalancedFence reports whether s ends inside an open fenced code block, i.e.
-// whether it holds an odd number of fence delimiters. A delimiter is a line whose
-// first non-space content is ``` — an opening fence with an info string and a bare
-// closing fence both count, which is exactly what a Markdown renderer pairs up.
-func unbalancedFence(s string) bool {
-	fences := 0
-	for line := range strings.SplitSeq(s, "\n") {
-		if strings.HasPrefix(strings.TrimLeft(line, " \t"), "```") {
-			fences++
-		}
-	}
-	return fences%2 == 1
-}
 
 // verificationLabel renders a verification state for a human-readable document.
 // The five labels match the ones the web UI already shows for the same values; an
@@ -246,4 +244,51 @@ func verificationLabel(s string) string {
 // oneLine collapses a note onto a single line so it can sit inside a bullet.
 func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
+}
+// demoteHeadings shifts every ATX heading in a finding's own report down by n
+// levels, so it nests under the finding instead of competing with the
+// document's structure.
+//
+// A reporter writes their body as a standalone document (## Overview, ## Impact,
+// ## Fix). Inlined under "### 3. [HIGH] …" those ## headings would become
+// siblings of "## Findings" — the report would claim the finding's own sections
+// are top-level sections, and an HTML table of contents would fill up with
+// "Overview" entries that belong to no finding in particular.
+//
+// Headings inside fenced code blocks are left alone: a PoC that prints markdown
+// must survive byte for byte.
+func demoteHeadings(body string, n int) string {
+	if n <= 0 || strings.TrimSpace(body) == "" {
+		return body
+	}
+	lines := strings.Split(body, "\n")
+	inFence := false
+	for i, line := range lines {
+		trimmed := strings.TrimLeft(line, " \t")
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			inFence = !inFence
+			continue
+		}
+		if inFence {
+			continue
+		}
+		level := 0
+		for level < len(trimmed) && trimmed[level] == '#' {
+			level++
+		}
+		if level == 0 || level > 6 {
+			continue
+		}
+		// ATX requires a space (or the line end) after the run of #.
+		if level < len(trimmed) && trimmed[level] != ' ' {
+			continue
+		}
+		next := level + n
+		if next > 6 {
+			next = 6
+		}
+		indent := line[:len(line)-len(trimmed)]
+		lines[i] = indent + strings.Repeat("#", next) + trimmed[level:]
+	}
+	return strings.Join(lines, "\n")
 }

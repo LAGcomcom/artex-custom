@@ -11,6 +11,12 @@ import (
 
 const IntentBlockedLLMQuota = "llm_quota_exhausted"
 
+// IntentBlockedRefusal marks an intent the model declined to work on: it answered
+// with a normal-looking message that refused the step, and the hardening ladder was
+// spent. Unlike a quota block, nothing about the account is wrong and a rerun with a
+// different angle may well succeed — the planner is expected to dispatch one.
+const IntentBlockedRefusal = "llm_refusal"
+
 // TaskLLMProfile is one ordered entry in a task's explicit failover chain.
 type TaskLLMProfile struct {
 	ProfileID   int64      `json:"profile_id"`

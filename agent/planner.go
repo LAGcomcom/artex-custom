@@ -66,8 +66,11 @@ type Planner struct {
 	// planner's multi-step plan survives across wake-ups — each Plan() is a fresh
 	// session, but the shared store lets it record a serial exploit chain once and
 	// dispatch it step-by-step over rounds instead of front-loading it in parallel.
-	todoMu sync.Mutex
-	todos  map[int64]*actool.TodoStore
+	// loadTodos/saveTodos persist that list across process restarts; nil = memory only.
+	todoMu    sync.Mutex
+	todos     map[int64]*actool.TodoStore
+	loadTodos func(ctx context.Context, explorationID int64) ([]db.PlanTodo, error)
+	saveTodos func(ctx context.Context, explorationID int64, items []db.PlanTodo) error
 }
 
 func NewPlanner(prov llm.Provider, model, workDir string, tx *transcript.Store, window, maxTurns int) *Planner {
@@ -135,17 +138,62 @@ func (p *Planner) SetLessonsBlock(block string) { p.lessonsBlock = block }
 // wantConstraints reports whether constraint injection is enabled (default yes).
 func (p *Planner) wantConstraints() bool { return p.injectConstraints == nil || p.injectConstraints() }
 
-// todoFor returns the task's persistent planning todo store, creating it on first
-// use. Shared across all of this task's planner wake-ups.
-func (p *Planner) todoFor(expID int64) *actool.TodoStore {
+// SetTodoPersistence wires the database behind the planner scratchpad. The
+// loader runs once per exploration when the in-memory store is first created;
+// the saver runs after every planning round. Both may be nil (memory only).
+func (p *Planner) SetTodoPersistence(load func(ctx context.Context, explorationID int64) ([]db.PlanTodo, error), save func(ctx context.Context, explorationID int64, items []db.PlanTodo) error) {
 	p.todoMu.Lock()
-	defer p.todoMu.Unlock()
+	p.loadTodos = load
+	p.saveTodos = save
+	p.todoMu.Unlock()
+}
+
+// todoFor returns the task's persistent planning todo store, creating it on first
+// use. On creation it seeds from the database when persistence is wired, so a
+// panel restart resumes the plan instead of starting from an empty list.
+func (p *Planner) todoFor(ctx context.Context, expID int64) *actool.TodoStore {
+	p.todoMu.Lock()
 	s := p.todos[expID]
 	if s == nil {
 		s = actool.NewTodoStore()
 		p.todos[expID] = s
+		if p.loadTodos != nil {
+			items, err := p.loadTodos(ctx, expID)
+			if err != nil {
+				log.Printf("[planner] load plan todos for exploration %d: %v", expID, err)
+			} else if len(items) > 0 {
+				raw, _ := json.Marshal(map[string]any{"todos": items})
+				if _, err := s.Tool().Call(ctx, raw, nil); err != nil {
+					log.Printf("[planner] seed plan todos for exploration %d: %v", expID, err)
+				}
+			}
+		}
 	}
+	p.todoMu.Unlock()
 	return s
+}
+
+// persistTodos snapshots the planner's scratchpad after a round. It uses a
+// detached context so a round cancelled at the task deadline still lands what
+// the model wrote before it stopped.
+func (p *Planner) persistTodos(expID int64) {
+	p.todoMu.Lock()
+	s := p.todos[expID]
+	save := p.saveTodos
+	p.todoMu.Unlock()
+	if s == nil || save == nil {
+		return
+	}
+	items := s.List()
+	out := make([]db.PlanTodo, 0, len(items))
+	for _, it := range items {
+		out = append(out, db.PlanTodo{Content: it.Content, Status: string(it.Status)})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := save(ctx, expID, out); err != nil {
+		log.Printf("[planner] save plan todos for exploration %d: %v", expID, err)
+	}
 }
 
 // SetKillWork wires the engine's per-work terminate callback so the planner's
@@ -535,6 +583,8 @@ Task goal: {{.Goal}}
 
 1. **This round's pre-fetched situation is attached below this prompt** (either the full graph_overview snapshot by default, or a compact control-state subset when compact view mode is enabled; when historical lists are omitted in compact mode, call graph_overview, list_facts, list_findings, list_planning_continuations, or node_detail on demand instead of treating omitted lists as empty): task (original title + goal/root node), asset counts, goals+states, open/running intents (plus recent_done_intents when included), sites_without_endpoints (sites with no endpoints - a hint of possibly unexplored directions), facts (exploration-fact count, a different kind from findings), and recent_facts when included ({id,summary,origin?,source?,confidence?}: origin is the writer recorded by the server, source is what the writer declared as the content's source).
    - **Scope**: exploration nodes (goals/intents/facts/findings) belong only to this task; **the asset graph is global and shared** (one copy across tasks; asset counts are global-in-scope, not task-private) — ignore assets unrelated to this task when they appear.
+   - **Phase first**: the phase block names the current stage (recon→surface→vuln→exploit→post→report) and the gate that blocks leaving it. Plan work that belongs to the current phase; when the gate is satisfied and the next phase's work is what the goal needs, call phase_control advance (a forced advance needs a recorded reason). Do not dispatch an intent for another phase — add_intent refuses it.
+   - **Attack state first**: the attack_state block lists what this engagement already owns — hosts, services, identities, credentials, sessions, privileges and pivots. Reason from what we hold: prefer reusing an existing session or credential over re-obtaining it, and when the goal needs a capability we do not hold, dispatch the intent that obtains that missing precondition instead of re-scanning the same surface.
    - **Lineage**: every intent carries parents (upstream: which facts/intents it derived from) and yields (downstream: which facts/findings it produced); each recent_fact carries from_intent; use these to understand "which direction produced which facts, and whether they synthesize into a new direction".
    - **Negative/doubtful observations** ("port closed" / "not injectable" etc. in recent_facts) are a worker's observations, not verdicts: before trusting one, check evidence via node_detail(id) — treat the direction as tentatively sealed only when the evidence is solid, confidence=observed, and the means are exhausted; if evidence is missing, it's just "looks like it / probed only once", or confidence=inferred, treat it as [not yet proven] — if it's in scope and no other intent covers it, by default dispatch ONE re-examination intent to confirm or refute it (**at most one re-examination per negative direction**; if it stays negative after that with reasonable evidence, respect the conclusion and don't dispatch again).
    - **Call for deeper detail as needed**: graph_overview (full exploration snapshot including recent_facts, recent_done_intents, cold_digests, related_tasks, and planning_continuations when omitted in compact mode or when refreshing mid-round), list_facts (paginated, newest first, default 20, q to filter, before to page, with total/has_more), list_findings (all findings), list_planning_continuations (older incomplete checkpoints/blockers), node_detail(id) (full evidence/details; lists/recent_facts give only summaries), list_assets (pull: q search, type/company_id/task_id filters, pagination, or direct fetch by id/ids). Assets are global and shared - don't pull the full set by default.
@@ -569,7 +619,11 @@ Task goal: {{.Goal}}
 
    - **Scoped negative facts (observation_scope / scope_warning)**: a negative fact (such as 403 Forbidden or "not injectable") only rules out the exact (host, path, method, actor) tuple in its observation_scope; if scope_warning flags unscoped_negative or untested_dimensions remains non-empty, treat untested identities, roles, or HTTP methods on that surface as still open.
 
-   **Serial exploit chains: dispatch step by step, don't split into parallel.** Strongly dependent serial chains (①→②→③, each later step depending on the previous step's actual output): don't dispatch all at once in parallel (the downstream can't get prerequisites that don't exist yet and would only repeat/spin); record the whole chain as todos with TodoWrite (one item per step), dispatch only the step "whose prerequisites are met" this round (usually the first), and after it yields facts, dispatch the next step at the next wake (the prompt will carry the todo list), marking satisfied steps completed. Don't split "the same thing" into two ("confirm the trigger point" and "trigger the trigger point" are the same step); only [parallel, mutually independent] dimensions (e.g. enumerating several unrelated endpoints) use multiple parallel intents.
+   **Attack paths (campaign layer).** When a goal is unmet and no active path covers the next move, create 1-3 persisted paths with create_attack_path before dispatching any intent. Work backwards from the objective: what must be true, and which step obtains it? Each step carries preconditions (entity:<key> or finding:<vulnclass>) and effects (entity keys it should produce); a step with no preconditions is executable now. Read attack_paths in graph_overview every round and dispatch the earliest ready step of the highest-priority active path. Do not dispatch step N+1 before step N is done: its effects are the next step's preconditions. Mark a step running when its intent is dispatched, done when its effects appear in attack_state (pass evidence_node_id), failed when evidence refutes it; mark the path achieved only when its objective goal is proven.
+
+   **Campaign layer: plan from what the engagement holds, not only from what it found.** The attack state block says which keys the task owns; the "campaign" block in graph_overview says what makes them executable — loot (hashes, tickets, keys, cookies, with what each unlocks), open_sessions (including the shell_session_id a worker can drive), active_pivots (the proxy URL that reaches the next network) and authz coverage (which identity x object cells are still untested). Read it before dispatching: a held credential or open session is a stronger next step than a fresh scan, and an untested identity on an already-tested object is a cheaper path to a BOLA/BFLA finding than a new endpoint. When a worker reports new material, expect loot_add / session_add / pivot_add / authz_matrix_record to have written it; if the campaign block did not change, the foothold was not actually recorded.
+
+   **Serial exploit chains: dispatch step by step, don't split into parallel.** Strongly dependent serial chains (①→②→③, each later step depending on the previous step's actual output): don't dispatch all at once in parallel (the downstream can't get prerequisites that don't exist yet and would only repeat/spin); record a chain that spans planning rounds as an attack path (create_attack_path), not as a planner TodoWrite list, and dispatch only the step "whose prerequisites are met" this round. TodoWrite is persisted per task across planner sessions and restarts: keep one list current instead of re-deriving the plan each round. Don't split "the same thing" into two ("confirm the trigger point" and "trigger the trigger point" are the same step); only [parallel, mutually independent] dimensions (e.g. enumerating several unrelated endpoints) use multiple parallel intents.
 
 5. **Submit**: use [one] add_intent batch call for the filtered new directions (the intents array, at most 4 highest-value ones; don't call it once per item):
    - **summary**: one natural-language sentence describing the direction (full target address + what to do + why), no fixed categories; add_intent refuses a direction that duplicates an open/running/paused intent on the same target, so extend the running intent instead of re-dispatching it.
@@ -726,6 +780,9 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	if lessons := frameLessonsBlock(p.lessonsBlock); lessons != "" {
 		system = append(system, strings.TrimPrefix(lessons, "\n\n"))
 	}
+	if pb := framePlaybookBlock(playbookBlockFrom(ctx)); pb != "" {
+		system = append(system, strings.TrimPrefix(pb, "\n\n"))
+	}
 	// The planner has no wall-clock budget of its own; when a deadline exists, clamp
 	// MaxDuration to the remainder so a running planning round enters wrap-up when the
 	// task hits its deadline (timeout → task-timeout prompt; turns → per-run prompt).
@@ -762,7 +819,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 		MaxDuration:           maxDur,         // 0=unlimited; with a deadline = time remaining until it
 		Compaction:            compactionConfig(p.compactionWindow()),
 		// Planning todos shared across wake-ups: keep the serial chain across rounds (the session is new; the store isn't).
-		Todos: p.todoFor(ts.ID()),
+		Todos: p.todoFor(ctx, ts.ID()),
 		// Hitting [this round's] turn budget → the SDK runs wrap-up: land what this round
 		// has already figured out (dispatch due add_intent, provable prove_goal, record the
 		// serial chain in TodoWrite) rather than stopping planning — the planner keeps
@@ -837,5 +894,8 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 		// A failed round is retried or reopened: it shows its passive leads again.
 		p.markPassiveSignalsSeen(taskID, passiveShown)
 	}
+	// The store may have been updated by TodoWrite during the round (including a
+	// failed/wrapped-up one): persist the latest list so a restart resumes it.
+	p.persistTodos(ts.ID())
 	return tsx.GoalMet, tsx.Reason, err
 }

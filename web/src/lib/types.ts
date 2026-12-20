@@ -416,9 +416,11 @@ export interface WorkspaceFile {
 export interface TaskScopeRow {
   id: number;
   task_id: number;
-  kind: "company" | "root_domain" | "subdomain" | "ip" | "cidr" | "icp" | "keyword";
+  kind: "company" | "root_domain" | "subdomain" | "ip" | "cidr" | "icp" | "keyword" | "collection";
   company_id?: number;
   company_name?: string; // resolved by a backend JOIN on companies; present only for kind=company
+  collection_id?: number; // kind=collection: an explicit asset member list, not a scope rule
+  collection_name?: string; // resolved by a backend JOIN on asset_collections
   domain?: string;
   net?: string;
   value?: string;
@@ -493,6 +495,7 @@ export interface TaskNode {
   source_task_id?: string;
   inherited?: boolean;
   delete_reason?: string; // deletion reason when the intent is soft-deleted (state='deleted')
+  blocked_reason?: string; // why a blocked intent is blocked: 'llm_quota_exhausted' | 'llm_refusal' | other
 }
 
 // One broadcast board page: nodes paginated by creation order + the edges involved on this
@@ -1566,6 +1569,309 @@ export type TaskCredential = TaskCredentialInput & {
   updated_at: string;
 };
 
+// Campaign layer: what the engagement obtained, as opposed to what it tried.
+// These are read-only views of the task's own records; writes go through the
+// agent tools (loot_add / session_add / pivot_add / authz_matrix_record /
+// evidence_record), so the console cannot corrupt a hash by hand.
+//
+// Secrets are redacted unless the request asked for them: loot returns
+// value_set instead of value, a pivot returns proxy_set instead of proxy, and a
+// protocol capture returns transcript_bytes instead of transcript.
+export type CampaignLootKind =
+  | "password"
+  | "ntlm"
+  | "netntlm"
+  | "sha1"
+  | "sha512"
+  | "kerberos_ticket"
+  | "ssh_key"
+  | "certificate"
+  | "cookie"
+  | "token"
+  | "api_key"
+  | "other";
+
+export interface CampaignLoot {
+  id: number;
+  kind: CampaignLootKind;
+  source: "user" | "agent";
+  host?: string;
+  domain?: string;
+  username?: string;
+  usable_for?: string;
+  note?: string;
+  created_at: string;
+  updated_at: string;
+  /** Present only when the request asked for reveal=1. */
+  value?: string;
+  /** Present otherwise: true when a secret is stored, without decrypting it. */
+  value_set?: boolean;
+  /** Legacy backend field, never a meaningful size for a redacted secret. */
+  value_len?: number;
+}
+
+export interface CampaignSession {
+  id: number;
+  task_id: number;
+  proto: string;
+  host: string;
+  port?: number;
+  identity?: string;
+  privilege?: string;
+  status: "open" | "closed" | "lost";
+  /** True only when a PTY/tmux handle is attached; open alone is authentication, not a shell. */
+  has_shell?: boolean;
+  shell_session_id?: string;
+  credential_id?: number;
+  loot_id?: number;
+  notes?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CampaignPivot {
+  id: number;
+  from_host: string;
+  to_cidr: string;
+  method: string;
+  status: "active" | "stale" | "closed";
+  via_session_id?: number;
+  notes?: string;
+  created_at: string;
+  /** Present only with reveal=1. */
+  proxy?: string;
+  /** Present otherwise. */
+  proxy_set?: boolean;
+}
+
+// One web shell the engagement obtained. The material (password/key) is present
+// only when the request asked for reveal=1.
+export interface CampaignWebshell {
+  id: number;
+  url: string;
+  shell_type: string;
+  status: "alive" | "dead" | "untested";
+  host?: string;
+  privilege?: string;
+  param_name?: string;
+  notes?: string;
+  last_checked_at?: string;
+  created_at: string;
+  updated_at: string;
+  password?: string;
+  key?: string;
+}
+
+// One payload this task tried and what came of it: the shelf entry, the exact
+// string sent, and the verdict the response settled on. Worked rows come first.
+export interface CampaignArsenalHit {
+  id: number;
+  arsenal_id: string;
+  name?: string;
+  stack?: string;
+  target?: string;
+  payload?: string;
+  evidence?: string;
+  notes?: string;
+  result: "worked" | "failed" | "unknown";
+  created_at: string;
+  updated_at: string;
+}
+
+// The reachability picture derived from the campaign tables: footholds, the
+// networks their pivots reach, and the material each host yielded.
+export interface CampaignTopologyNode {
+  id: string;
+  kind: "foothold" | "network" | "webshell" | "loot";
+  label: string;
+  state?: string;
+  detail?: string;
+}
+
+export interface CampaignTopologyEdge {
+  from: string;
+  to: string;
+  label?: string;
+}
+
+export interface CampaignTopology {
+  nodes: CampaignTopologyNode[];
+  edges: CampaignTopologyEdge[];
+  count: { sessions: number; pivots: number; loot: number; webshells: number };
+}
+
+export type CampaignAuthzVerdict = "allowed" | "denied" | "different" | "unknown";
+
+export interface CampaignAuthzCell {
+  id: number;
+  identity: string;
+  method: string;
+  url: string;
+  status?: number;
+  verdict: CampaignAuthzVerdict;
+  baseline_identity?: string;
+  object_owner?: string;
+  finding_node_id?: number;
+  notes?: string;
+  observed_at: string;
+}
+
+export interface CampaignAuthzSummary {
+  total: number;
+  by_verdict: Record<string, number>;
+  urls: number;
+  identities: number;
+  /** Leads: cells whose responses differed. A lead is not a finding. */
+  different?: CampaignAuthzCell[];
+}
+
+export interface CampaignEvidence {
+  id: number;
+  proto: string;
+  host?: string;
+  port?: number;
+  tool?: string;
+  command?: string;
+  exit_code?: number;
+  notes?: string;
+  captured_at: string;
+  /** Present only with reveal=1. */
+  transcript?: string;
+  /** Present otherwise. */
+  transcript_bytes?: number;
+}
+
+// Attack state (the third graph): what this task currently owns, as opposed to
+// the asset graph (what exists) and the exploration graph (what we tried). Keys
+// are prefixed and canonical (host:10.0.0.5, cred:7, session:db-prod); props are
+// non-secret by contract - state_update rejects passwords and tokens.
+export type AttackEntityKind =
+  | "host"
+  | "service"
+  | "identity"
+  | "credential"
+  | "session"
+  | "privilege"
+  | "pivot"
+  | "loot"
+  | "cloud_role";
+
+export interface AttackEntity {
+  id: number;
+  task_id: number;
+  kind: AttackEntityKind;
+  key: string;
+  label?: string;
+  asset_id?: number;
+  credential_id?: number;
+  loot_id?: number;
+  props?: Record<string, unknown>;
+  confidence: "observed" | "inferred";
+  evidence_node_id?: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AttackEdge {
+  id: number;
+  task_id: number;
+  src_id: number;
+  dst_id: number;
+  /** Entity keys, not ids: these are what the model reasons about. */
+  src: string;
+  rel: string;
+  dst: string;
+  props?: Record<string, unknown>;
+  confidence: "observed" | "inferred";
+  evidence_node_id?: number;
+  created_at: string;
+}
+
+export interface AttackStateOverview {
+  task_id?: number;
+  entities: AttackEntity[];
+  edges: AttackEdge[];
+  counts: Record<string, number>;
+}
+
+// One step of a persisted attack path. The ready flag and the missing list are
+// judged by the backend against the current attack state and findings - the
+// console must not recompute them, or it would disagree with the planner.
+export type AttackStepStatus = "pending" | "ready" | "running" | "done" | "failed" | "skipped";
+
+export interface AttackPathStep {
+  id: number;
+  seq: number;
+  title: string;
+  action: string;
+  status: AttackStepStatus;
+  preconditions: string[];
+  effects: string[];
+  ready: boolean;
+  missing?: string[];
+  intent_id?: number;
+}
+
+export interface AttackPathView {
+  id: number;
+  name: string;
+  objective: string;
+  status: "active" | "achieved" | "abandoned";
+  priority: number;
+  steps: AttackPathStep[];
+  goal_id?: number;
+  notes?: string;
+  /** The first step whose preconditions hold; absent when nothing is executable. */
+  next_step_id?: number;
+}
+
+// The six-stage spine. A task created before the phase engine has no rows, so
+// the console renders "not tracked" rather than inventing a stage.
+export type TaskPhaseName = "recon" | "surface" | "vuln" | "exploit" | "post" | "report";
+export type TaskPhaseStatus = "pending" | "active" | "done" | "skipped";
+
+export interface TaskPhaseRow {
+  task_id: number;
+  phase: TaskPhaseName;
+  status: TaskPhaseStatus;
+  gate?: unknown;
+  evidence?: number[];
+  skip_reason?: string;
+  entered_at?: string;
+  completed_at?: string;
+  updated_at: string;
+}
+
+export interface TaskPhaseOverview {
+  phases: TaskPhaseRow[];
+  current: TaskPhaseName | "";
+  order?: TaskPhaseName[];
+}
+
+// A named set of HTTP authentication material. Values are sealed at rest and
+// stay sealed on the wire unless the request asked for reveal=1: the default
+// form only says whether material is stored (material_set), never its size.
+export interface CampaignIdentity {
+  id: number;
+  name: string;
+  source: "user" | "agent";
+  base_url?: string;
+  note?: string;
+  created_at: string;
+  updated_at: string;
+  /** Metadata only: true when headers or cookies are stored (values stay sealed). */
+  material_set?: boolean;
+  /** Present only with reveal=1. */
+  header_names?: string[];
+  cookie_names?: string[];
+  header_count?: number;
+  cookie_count?: number;
+  /** Present only with reveal=1. */
+  headers?: Record<string, string>;
+  /** Present only with reveal=1. */
+  cookies?: Record<string, string>;
+}
+
 export interface AssetInterceptRule {
   id: number;
   enabled: boolean;
@@ -1653,6 +1959,55 @@ export interface InterceptApprovalRow extends InterceptPending {
 }
 
 // ── Asset sync (ScopeSentry data source) ──────────────────────────────────────────────
+// One frozen asset set produced by the FOFA sync (or any future data source).
+export interface AssetCollection {
+  id: number;
+  name: string;
+  query: string;
+  source: string;
+  member_count: number;
+  /** Tasks linking this collection; deleting it while > 0 needs a confirmation. */
+  task_refs: number;
+  created_at: string;
+}
+
+export interface FofaStatus {
+  configured: boolean;
+  reachable: boolean;
+  /** Why the saved key could not be validated ("" when reachable). */
+  error: string;
+  email: string;
+  key_hint: string;
+}
+
+export interface FofaRow {
+  host: string;
+  ip: string;
+  port: string;
+  protocol: string;
+  domain: string;
+  title: string;
+  server: string;
+}
+
+export interface FofaSyncResult {
+  synced: Record<string, number>;
+  /** Total rows FOFA reports for the query. */
+  fofa_total: number;
+  /** FOFA rows handed to the ingest. */
+  rows_processed: number;
+  /** Distinct assets those rows created or updated (the batch membership). */
+  assets_imported: number;
+  /** Members the collection holds after the merge, not just this batch. */
+  members_total: number;
+  /** False when a page failed or the size limit cut the run short. */
+  complete: boolean;
+  truncated: boolean;
+  collection: { id: number; name: string; members: number } | null;
+  warnings: string[] | null;
+  errors: string[] | null;
+}
+
 export interface SSProject {
   id: string; // MongoDB ObjectID — used as filter.project
   name: string;
