@@ -5,6 +5,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 // Skill Router: choose which of an agent's visible skills applies to the intent
@@ -66,7 +67,7 @@ const (
 	// system prompt. A skill longer than this still gets its opening section; the
 	// worker can load the rest with the Skill tool.
 	skillRouterMaxBodyBytes = 12 * 1024
-	skillRouterMaxBodyLines = 120
+	skillRouterMaxBodyLines = 200
 )
 
 // NewSkillRouter builds a router over the given skills. Duplicate names keep the
@@ -106,6 +107,17 @@ func NewSkillRouter(metas []SkillMeta) *SkillRouter {
 
 // Len reports how many skills the router can see.
 func (r *SkillRouter) Len() int { return len(r.metas) }
+
+// Metas returns a copy of the router corpus for code-owned prompt generation.
+// Callers must not mutate skill metadata through this copy.
+func (r *SkillRouter) Metas() []SkillMeta {
+	if r == nil {
+		return nil
+	}
+	out := make([]SkillMeta, len(r.metas))
+	copy(out, r.metas)
+	return out
+}
 
 func skillDocText(m SkillMeta) string {
 	parts := []string{m.Name, m.Description}
@@ -228,6 +240,7 @@ func RenderSkillBlock(matches []SkillMatch) string {
 	}
 	b.WriteString("\n\n")
 	body := strings.ReplaceAll(top.Meta.Body, "${SKILL_DIR}", top.Meta.Dir)
+	body = strings.ReplaceAll(body, "{SKILL_DIR}", top.Meta.Dir)
 	b.WriteString(clipSkillBody(body))
 	if len(matches) > 1 {
 		b.WriteString("\n\n[Other skills that may apply — load with the Skill tool if the selected one does not fit]\n")
@@ -249,8 +262,14 @@ func clipSkillBody(body string) string {
 	if body == "" {
 		return "(skill body is empty)"
 	}
+	// Truncate on a rune boundary, never in the middle of a UTF-8 code point,
+	// while keeping the byte ceiling (runes can be up to 4 bytes each).
 	if len(body) > skillRouterMaxBodyBytes {
-		body = body[:skillRouterMaxBodyBytes]
+		cut := skillRouterMaxBodyBytes
+		for cut > 0 && !utf8.RuneStart(body[cut]) {
+			cut--
+		}
+		body = body[:cut]
 	}
 	lines := strings.Split(body, "\n")
 	if len(lines) > skillRouterMaxBodyLines {

@@ -45,10 +45,10 @@ This skill **only performs API / parameter-surface reconnaissance**; it is not t
 
 | Prohibited | Do this instead |
 |---|---|
-| grep/curl/Read the main entry `index-*.js` to extract API paths before Phase 1 completes | Run `"$OUTDIR/recon/harvest_static.py"` |
-| Hand-writing harvest replacement scripts such as `extract_apis.py` | Edit `"$OUTDIR/recon/harvest_static.py"` and rerun |
+| grep/curl/Read the main entry `index-*.js` to extract API paths before Phase 1 completes | Run `"$RECON_DIR/scripts/harvest_static.py"` |
+| Hand-writing harvest replacement scripts such as `extract_apis.py` | Edit `"$RECON_DIR/scripts/harvest_static.py"` and rerun |
 | Repeating the same grep/command after ≥2 failures | Switch strategy: read tool_logs, adjust harvest, consult reference |
-| Skipping gates A/B and running the originals straight from `scripts/` | Copy into OUTDIR and adapt to the target |
+| Skipping gates A/B and running the originals straight from `scripts/` | Copy into RECON_DIR and adapt to the target |
 | Real usernames/passwords, OTP, OAuth and other authentication | stub/mock (see above) |
 | Skipping stubs "to get real data" and running privilege-escalation/injection tests | Record outbound only; that is the recon boundary |
 | Irreversible operations such as deletion, exporting sensitive data, or bulk writes | Same for clicks during coverage |
@@ -92,9 +92,9 @@ Recon may only be declared complete when all of the following hold:
 
 `scripts/` are reference templates only; it is **forbidden** to run the originals directly and treat the results as final.
 
-**Rule**: read first → adapt to the target → write into `OUTDIR` (e.g. `recon/`) → record `CHANGES.md`; if it does not fit, rewrite per the methodology and borrow only the structure.
+**Rule**: read first → adapt to the target → write into `RECON_DIR` (fixed at `$PWD/recon`) → record `CHANGES.md`; if it does not fit, rewrite per the methodology and borrow only the structure.
 
-| Gate | When | Reference script → OUTDIR copy | Commonly required edits |
+| Gate | When | Reference script → RECON_DIR copy | Commonly required edits |
 |---|---|---|---|
 | **A (static)** | After Phase 0, before the **first** harvest/spider run | `harvest_static.py` / `spider_mpa.py` | **Most sites run fine with the default regex**; only adjust the endpoint regex, webpack/Vite `publicPath`, or MPA exclude/cookie when the manifest/dialect does not match |
 | **B (runtime)** | After Phase 2, before running depth/coverage | `runtime_harvest.js` / `preload.js` + `config.json` | Cookie/localStorage keys, neutralized success values, stubs, login regex, API prefix, hash/history routing |
@@ -103,14 +103,14 @@ Recon may only be declared complete when all of the following hold:
 
 | Step | Required | Prohibited |
 |---|---|---|
-| After Phase 0 | Next Bash command = `python3 "$OUTDIR/recon/harvest_static.py" <URL> "$OUTDIR"` | curl/grep/Read the main entry `index-*.js` (usually >500KB) |
+| After Phase 0 | Next Bash command = `python3 "$RECON_DIR/scripts/harvest_static.py" <URL> "$RECON_DIR"` | curl/grep/Read the main entry `index-*.js` (usually >500KB) |
 | Gate A | Copy the script → make small edits as needed → **run immediately** | Hand-extracting APIs first and only then deciding whether to harvest |
 | Before Phase 1 completes | Verify outputs with `wc -l`; on 404s fix harvest and retry | Hand-written extract scripts; repeatedly grepping URLs that were never downloaded |
-| From Phase 1b on | grep only `OUTDIR/js/*.js` | Substituting the main bundle for harvest |
+| From Phase 1b on | grep only `"$RECON_DIR"/js/*.js` | Substituting the main bundle for harvest |
 
 - ✅ Copy `harvest_static.py` → (optionally) adjust regex → **run immediately**
 - ❌ curl the main bundle → grep repeatedly → write a throwaway extract → harvest only at the end
-- **MPA**: after Phase 0 the next Bash command = `python3 "$OUTDIR/recon/spider_mpa.py" ...`
+- **MPA**: after Phase 0 the next Bash command = `python3 "$RECON_DIR/scripts/spider_mpa.py" ...`
 
 ---
 
@@ -118,7 +118,7 @@ Recon may only be declared complete when all of the following hold:
 
 | Constraint | Details |
 |---|---|
-| Large files | >100KB `index-*.js` files are **forbidden** to Read/grep into context; batch-process them with OUTDIR scripts |
+| Large files | >100KB `index-*.js` files are **forbidden** to Read/grep into context; batch-process them with the `RECON_DIR` scripts |
 | grep output | Must use `\| head -20` or `-m 5`; keep only path summaries in the conversation, do not paste bundle fragments |
 | Verification | Use `wc -l`, `ls \| wc -l`; do not Read whole directories |
 | Regex first probes | Optional, ≤1 time, only on ≤50KB small chunks or HTML; official static results come from harvest |
@@ -129,7 +129,7 @@ Recon may only be declared complete when all of the following hold:
 ## Execution roadmap
 
 ```
-Phase 0 classify + OUTDIR
+Phase 0 classify + RECON_DIR
   → Gate A → Phase 1 harvest (★ run immediately ★)
   → Phase 1b parameter reverse engineering
   → Phase 2 three auth gates → config.json
@@ -140,7 +140,7 @@ Phase 0 classify + OUTDIR
 
 Check items off in order; **do not move to the next phase before the previous one completes**.
 
-1. [ ] **Phase 0**: initial SPA/MPA triage; create `OUTDIR` → [Phase 0](#phase-0--classification)
+1. [ ] **Phase 0**: initial SPA/MPA triage; create `RECON_DIR` → [Phase 0](#phase-0--classification)
 2. [ ] **Gate A + Phase 1**: copy the script → harvest **immediately** → verify with `wc -l` → [Phase 1](#phase-1--static)
 3. [ ] **Phase 1b**: anchor window expansion + binding layer → `param_candidates.json` → [Phase 1b](#phase-1b--parameter-reverse-engineering)
 4. [ ] **Phase 2**: the three auth gates → `config.json` → [Phase 2](#phase-2--the-three-auth-gates)
@@ -153,13 +153,16 @@ Check items off in order; **do not move to the next phase before the previous on
 
 ## Phase 0 — Classification
 
-Fetch the entry HTML and **create `OUTDIR`** (do not modify the skill's `scripts/`):
+Fetch the entry HTML and **create `RECON_DIR`** (do not modify the skill's `scripts/`):
 
 - **SPA**: empty shell + `<div id=app>` + chunks → Phase 1–5
 - **MPA**: SSR + `<form>`, no endpoint bundle → after gate A:
 
 ```bash
-python3 "$OUTDIR/recon/spider_mpa.py" <BASE_URL> "$OUTDIR" [--cookie "session=..."] [--max 300] [--depth 5] [--exclude "logout|delete|destroy"]
+RECON_DIR="$PWD/recon"
+mkdir -p "$RECON_DIR/scripts"
+cp -R "${SKILL_DIR}/scripts/." "$RECON_DIR/scripts/"
+python3 "$RECON_DIR/scripts/spider_mpa.py" <BASE_URL> "$RECON_DIR" [--cookie "session=..."] [--max 300] [--depth 5] [--exclude "logout|delete|destroy"]
 ```
 
 Produces `forms.txt`, `links.txt`, `api_inline.txt`. For an SPA, if forms ≈ 0 → switch to Phase 1.
@@ -171,22 +174,23 @@ Produces `forms.txt`, `links.txt`, `api_inline.txt`. For an SPA, if forms ≈ 0 
 Follow [Scripts and gates](#scripts-and-gates) · [Tooling and output constraints](#tooling-and-output-constraints).
 
 ```bash
-OUTDIR="${OUTDIR:-$PWD/recon}"
-mkdir -p "$OUTDIR/recon"
-cp -R "$SKILL_DIR/scripts/." "$OUTDIR/recon/"
-cd "$OUTDIR/recon"
-python3 harvest_static.py <BASE_URL> "$OUTDIR"
+RECON_DIR="$PWD/recon"
+mkdir -p "$RECON_DIR/scripts"
+cp -R "${SKILL_DIR}/scripts/." "$RECON_DIR/scripts/"
+cd "$RECON_DIR/scripts"
+python3 harvest_static.py <BASE_URL> "$RECON_DIR"
 ```
 
 harvest: parse HTML scripts → webpack/Vite manifest → download all lazy chunks → produce `js/`, `api_static.txt`, `routes.txt`, `chunkmap.txt`.
 
 ```bash
-wc -l OUTDIR/api_static.txt OUTDIR/routes.txt
-ls OUTDIR/js | wc -l
+RECON_DIR="$PWD/recon"
+wc -l "$RECON_DIR/api_static.txt" "$RECON_DIR/routes.txt"
+ls "$RECON_DIR/js" | wc -l
 ```
 
 - chunk count vs manifest: on 404s fix harvest and retry; do not hand-curl chunks one by one
-- Too few entries in `api_static.txt` → loosen the endpoint regex inside OUTDIR and rerun (see reference)
+- Too few entries in `api_static.txt` → loosen the endpoint regex inside RECON_DIR and rerun (see reference)
 
 ### Phase 1b — Parameter reverse engineering
 
@@ -212,9 +216,10 @@ Output: annotate each endpoint with `transport: query|json|form|graphql|encrypte
 Anchor on a known path and widen the window to find the payload-assembly object:
 
 ```bash
-grep -n '"/api/user/list"' OUTDIR/js/*.js | head -20
-grep -rhoaE '.{0,120}("/api[^"]+").{0,200}' OUTDIR/js/*.js | head -20
-grep -rhoaE '(params|data|body|payload)\s*:\s*\{' OUTDIR/js/*.js | head -20
+RECON_DIR="$PWD/recon"
+grep -n '"/api/user/list"' "$RECON_DIR"/js/*.js | head -20
+grep -rhoaE '.{0,120}("/api[^"]+").{0,200}' "$RECON_DIR"/js/*.js | head -20
+grep -rhoaE '(params|data|body|payload)\s*:\s*\{' "$RECON_DIR"/js/*.js | head -20
 ```
 
 | Wrapper layer | Parameter clues |
@@ -263,7 +268,7 @@ Candidate fields come from the static/binding layers; **required/optional/condit
 
 ## Phase 2 — The three auth gates
 
-grep in `OUTDIR/js/` (with `head`) and write the findings into `config.json` (recipes in reference):
+grep in `"$RECON_DIR"/js/` (with `head`) and write the findings into `config.json` (recipes in reference):
 
 | Gate | Question | Keywords |
 |---|---|---|
@@ -273,11 +278,11 @@ grep in `OUTDIR/js/` (with `head`) and write the findings into `config.json` (re
 
 Never treat a localStorage key name as a credential — confirm it from chunks/the request chain.
 
-**Exit = gate B**: land the conclusions in `config.json` and edit `"$OUTDIR/recon/runtime_harvest.js"` / `preload.js`.
+**Exit = gate B**: land the conclusions in `config.json` and edit `"$RECON_DIR/scripts/runtime_harvest.js"` / `preload.js`.
 
 ### Phase 2b — API observation (optional)
 
-Use the OUTDIR copy of `preload.js` to confirm session key names, Authorization, and nested API URLs:
+Use the RECON_DIR copy of `preload.js` to confirm session key names, Authorization, and nested API URLs:
 
 | Config | Output |
 |---|---|
@@ -315,10 +320,11 @@ Verify: `window.__API_RECON_PRELOAD__` exists; business paths do not fall back t
 or `node runtime_harvest.js` there: use `runtimeMode: coverage` with the panel-hosted
 `browser` tool, or record `depth` as a needs_follow_up capability gap. Only when the
 runtime capability block reports both `node` and `npm`, and
-`"$OUTDIR/recon/runtime_harvest.js"` exists, run:
+`"$RECON_DIR/scripts/runtime_harvest.js"` exists, run:
 
 ```bash
-cd "$OUTDIR/recon"
+RECON_DIR="$PWD/recon"
+cd "$RECON_DIR/scripts"
 if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
   npm ci --ignore-scripts && node runtime_harvest.js config.json
 else
@@ -365,15 +371,17 @@ fi
 | `routes.txt` far smaller than the bundle | Must be completed from the auth module |
 
 ```bash
-grep -rhoaE '"/api[^"]*(permission|perm|role|menu|acl)[^"]*"' OUTDIR/js/*.js | sort -u | head -30
-grep -rhoaE 'userRouteAuth|getResultTree|routeMap|routeLink|menuList|authList' OUTDIR/js/*.js | head -20
+RECON_DIR="$PWD/recon"
+grep -rhoaE '"/api[^"]*(permission|perm|role|menu|acl)[^"]*"' "$RECON_DIR"/js/*.js | sort -u | head -30
+grep -rhoaE 'userRouteAuth|getResultTree|routeMap|routeLink|menuList|authList' "$RECON_DIR"/js/*.js | head -20
 ```
 
 Typical chain: `role_permissions` (flat codes) + `permissions/all` (tree) → `getResultTree` → `userRouteAuth[CODE].url`.
 
 ```bash
-python3 "$OUTDIR/recon/extract_route_map.py" "$OUTDIR/js" "$OUTDIR"
-python3 "$OUTDIR/recon/build_perm_tree.py" "$OUTDIR/js" "$OUTDIR" --config "$OUTDIR/config.json"
+RECON_DIR="$PWD/recon"
+python3 "$RECON_DIR/scripts/extract_route_map.py" "$RECON_DIR/js" "$RECON_DIR"
+python3 "$RECON_DIR/scripts/build_perm_tree.py" "$RECON_DIR/js" "$RECON_DIR" --config "$RECON_DIR/config.json"
 ```
 
 Intermediate outputs: `route_map.json`, `userRouteAuth.json`, `permissions_tree.json`, `*_stub.json`, `perm_codes_all.txt`.

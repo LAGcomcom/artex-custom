@@ -10,6 +10,12 @@ keywords: [api, rest, graphql, websocket, soap, bola, bfla, jwt, oauth, mass ass
 
 This is the hunting counterpart of api-recon. api-recon maps the API surface and stops; this skill attacks the mapped surface under an authorized engagement. The standing finding quality gates and the adversarial gate in your system prompt apply throughout, and an access-control finding only exists once a second account or role has proven the boundary is real.
 
+> **Tool availability gate:** `jwt_tool` and `kiterunner` are not bundled in every
+> worker. Check `command -v jwt_tool` / `command -v kiterunner` against the
+> runtime capability block before planning a phase around them. If absent, use
+> the manual JWT checks or ffuf with the bundled wordlists; do not run
+> `pip install` inside the worker and do not claim an unexecuted tool ran.
+
 Attribution: adapted from the `api-security` playbook of [zhaoxuya520/reverse-skill](https://github.com/zhaoxuya520/reverse-skill) (MIT License).
 
 ## Boundaries
@@ -24,16 +30,16 @@ Attribution: adapted from the `api-security` playbook of [zhaoxuya520/reverse-sk
 ### Phase 1: discovery (handoff from api-recon)
 
 - Spec sources: `/swagger.json`, `/openapi.json`, `/api-docs`, `/graphql`, JS bundles, robots.txt.
-- Undocumented path brute force: ffuf with the bundled wordlists (`/opt/wordlists/api.txt` in the image, `./wordlists/api.txt` locally; `common.txt` for generic content discovery) or kiterunner for bigger runs. If ffuf or the bundled wordlist is absent (see the runtime capability block), use the `wordlist_run` tool only when a real wordlist exists; otherwise enumerate documented routes and report the missing resource as needs_follow_up instead of fabricating a brute-force run.
+- Undocumented path brute force: ffuf with the bundled wordlists (`/opt/wordlists/api.txt` in the image, `./wordlists/api.txt` locally; `common.txt` for generic content discovery). Use kiterunner only when `command -v kiterunner` passes; otherwise ffuf is the fallback. If ffuf or the bundled wordlist is absent (see the runtime capability block), use the `wordlist_run` tool only when a real wordlist exists; otherwise enumerate documented routes and report the missing resource as needs_follow_up instead of fabricating a brute-force run.
 - GraphQL introspection, three tiers: the full introspection query; a trimmed query if the full one is blocked; minimal `__schema { types { name } }` as the last probe.
 
 ### Phase 2: authentication
 
-JWT (jwt_tool or manual):
+JWT (manual checks first; `jwt_tool` only if `command -v jwt_tool` passes):
 
 - [ ] `alg: none`: header rewritten, signature stripped.
 - [ ] key confusion: RS256 public key accepted as an HS256 secret.
-- [ ] weak HMAC secret: dictionary attack (`jwt_tool -C -d wordlist.txt`).
+- [ ] weak HMAC secret: dictionary attack (`jwt_tool -C -d wordlist.txt` only when installed; otherwise use a small local script against the captured token).
 - [ ] expired or tampered claims: `exp`, `iat`, `sub`, `role`.
 - [ ] `kid` injection: path traversal inside the key id.
 
@@ -127,8 +133,8 @@ BFLA, function level:
 | `authz_diff` | two-identity response diff (status, body hash, JSON fields) | built-in; a diff is a lead, not proof |
 | `param_probe` | bounded quote/XSS/command/SSTI parameter triage | built-in; confirm any hit manually |
 | curl + jq | request replay and diffing | always available |
-| jwt_tool | JWT attack automation | pip-installable; verify before use |
-| ffuf, kiterunner | endpoint brute force | bundled lists at `/opt/wordlists/` in the image (`./wordlists/` locally): `common.txt` for content discovery, `api.txt` for API paths, `subdomains.txt` for vhost fuzz, `params.txt` for `?FUZZ=`; larger community tiers (`./wordlists/upstream/*.txt`) require an operator to run `wordlists/fetch-seclists.sh` (`--small`/`--medium`/`--full`) on the host beforehand — do not invoke `fetch-seclists.sh` from inside the container (`/opt/wordlists` is root-owned and not writable by uid 10001) |
+| jwt_tool | JWT attack automation | NOT bundled by default; check `command -v jwt_tool`; never `pip install` in the worker; use manual JWT checks if absent |
+| ffuf, kiterunner | endpoint brute force | ffuf is bundled with the wordlists; kiterunner is optional and must pass `command -v kiterunner`. Lists at `/opt/wordlists/` in the image (`./wordlists/` locally): `common.txt` for content discovery, `api.txt` for API paths, `subdomains.txt` for vhost fuzz, `params.txt` for `?FUZZ=`; larger community tiers (`./wordlists/upstream/*.txt`) require an operator to run `wordlists/fetch-seclists.sh` (`--small`/`--medium`/`--full`) on the host beforehand — do not invoke `fetch-seclists.sh` from inside the container (`/opt/wordlists` is root-owned and not writable by uid 10001) |
 | Burp Autorize, AuthMatrix | two-session authorization diffing | only where a Burp instance exists |
 
 The upstream playbook also names Vespasian, Entropy, Escape DAST, FireTail, and api.sh; treat those as references until verified in this environment, and prefer the manual checklists over unverified tooling.

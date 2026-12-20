@@ -8,6 +8,13 @@ keywords: [deserialization, gadget chain, ysoserial, pickle]
 
 # Insecure Deserialization
 
+> **Tool availability gate:** `ysoserial`, `ysoserial.net`, and `phpggc` are not
+> guaranteed in the worker image. Check each with `command -v` before use. If it
+> is missing or the runtime capability block has no coverage, continue with
+> format recognition, manual payload construction, and `needs_follow_up`; do not
+> run `pip install`, do not fabricate command output, and do not claim a gadget
+> chain executed.
+
 The vulnerability is the `readObject`/`unserialize`/type-resolving call on attacker data, not the format. Recognition comes first: a base64 blob starting with `rO0` is Java, `a:2:{` is PHP, `AAEAAAD` is .NET BinaryFormatter.
 
 Attribution: condensed and rewritten from `SnailSploit/Claude-Red` `Skills/web/offensive-deserialization` (MIT).
@@ -38,9 +45,9 @@ Attribution: condensed and rewritten from `SnailSploit/Claude-Red` `Skills/web/o
 
 ### 3. Build the chain
 
-- Java: `ysoserial` with the library present (CommonsCollections 3/4/5/6/7, CommonsBeanutils, Spring, Hibernate, JRMPClient for OOB). URLDNS confirms deserialization without RCE.
-- PHP: `phpggc` for Laravel, Symfony, Monolog, Guzzle, WordPress; PHAR variant when only a file path is controllable.
-- .NET: `ysoserial.net` (TypeConfuseDelegate, TextFormattingRunProperties, WindowsIdentity), ViewState when the machine key is known.
+- Java: `ysoserial` **if present** with the library present (CommonsCollections 3/4/5/6/7, CommonsBeanutils, Spring, Hibernate, JRMPClient for OOB). URLDNS confirms deserialization without RCE. If absent, analyze the classpath and build/test a benign manual payload or record the gap.
+- PHP: `phpggc` **if present** for Laravel, Symfony, Monolog, Guzzle, WordPress; PHAR variant when only a file path is controllable. If absent, do manual serialization/gadget analysis.
+- .NET: `ysoserial.net` **if present** (TypeConfuseDelegate, TextFormattingRunProperties, WindowsIdentity), ViewState when the machine key is known; otherwise manual analysis.
 - Python: pickle `__reduce__`, yaml `!!python/object/apply:os.system`.
 - Node: prototype pollution reaching `child_process` in a gadget library.
 - Ruby: Marshal with a `Gem::Requirement` chain on old rubygems.
@@ -62,8 +69,8 @@ Attribution: condensed and rewritten from `SnailSploit/Claude-Red` `Skills/web/o
 
 | Stack | Tool | Detector |
 |---|---|---|
-| Java | `ysoserial` | `rO0` prefix, URLDNS |
-| PHP | `phpggc` | `O:` / `a:` prefix |
+| Java | `ysoserial` (if present) | `rO0` prefix, URLDNS |
+| PHP | `phpggc` (if present) | `O:` / `a:` prefix |
 | .NET | `ysoserial.net` | `AAEAAAD` / `/wEPDw` |
 | Python | pickle | `\x80\x04` |
 | Node | node-serialize | `_$$ND_FUNC$$` |

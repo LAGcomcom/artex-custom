@@ -50,6 +50,72 @@ func TestCapabilityProbeNucleiNeedsTemplateTree(t *testing.T) {
 	}
 }
 
+func TestCapabilityProbeMarksCoverageAndDoesNotPanicOnShortCLine(t *testing.T) {
+	out := strings.Join([]string{
+		"C curl 0 /usr/bin/curl",
+		"C playwright-cli 127 not-found",
+		"P /app/skills 1",
+		"P /app/skills/api-recon/scripts/runtime_harvest.js 1",
+		"ARTEX_PROBE_END",
+	}, "\n")
+	caps := ParseCapabilityProbe(out, "")
+	if !caps.ProbedCommands["curl"] || !caps.ProbedCommands["playwright-cli"] {
+		t.Fatalf("C lines must be recorded as probe coverage: %+v", caps.ProbedCommands)
+	}
+	if !caps.ProbedPaths["/app/skills/api-recon/scripts/runtime_harvest.js"] {
+		t.Fatalf("P lines must be recorded as path coverage: %+v", caps.ProbedPaths)
+	}
+	// A malformed C line with only 3 fields used to index parts[3] and panic.
+	_ = ParseCapabilityProbe("C curl 0\nARTEX_PROBE_END", "")
+}
+
+func TestProbeListsCoverDeclaredSkillRequirements(t *testing.T) {
+	commands := map[string]bool{}
+	for _, c := range ProbeCommands() {
+		commands[c] = true
+	}
+	paths := map[string]bool{}
+	for _, p := range ProbePaths() {
+		paths[p] = true
+	}
+	requiredCommands := map[string]bool{
+		"python3": true, "curl": true, "node": true, "npm": true,
+		"ssh": true, "sshpass": true, "proxychains4": true, "nuclei": true,
+		"playwright-cli": true,
+	}
+	for c := range requiredCommands {
+		if !commands[c] {
+			t.Errorf("ProbeCommands is missing declared requirement %q", c)
+		}
+	}
+	requiredPaths := map[string]bool{
+		"/app/skills/api-recon/scripts/harvest_static.py":  true,
+		"/app/skills/api-recon/scripts/runtime_harvest.js": true,
+		"/app/skills/api-recon/wordlists/api.txt":          true,
+		"/app/skills/js-reverse/scripts/js-automation":     true,
+		"/opt/nuclei-templates":                            true,
+		"/workspace":                                       true,
+	}
+	for p := range requiredPaths {
+		if !paths[p] {
+			t.Errorf("ProbePaths is missing declared requirement %q", p)
+		}
+	}
+}
+
+func TestProbeListsAreRenderedIntoTheProbeScript(t *testing.T) {
+	for _, c := range ProbeCommands() {
+		if !strings.Contains(capabilityProbeScript, c) {
+			t.Errorf("probe script does not contain command %q", c)
+		}
+	}
+	for _, p := range ProbePaths() {
+		if !strings.Contains(capabilityProbeScript, p) {
+			t.Errorf("probe script does not contain path %q", p)
+		}
+	}
+}
+
 func TestCapabilityCacheKeyedByDigest(t *testing.T) {
 	c := NewCapabilityCache()
 	if _, ok := c.Get("sha256:a", "img"); ok {

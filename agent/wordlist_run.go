@@ -3,6 +3,7 @@ package agent
 import (
 	"bufio"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -63,18 +64,73 @@ type wordlistRunInput struct {
 }
 
 type wordlistRunManifest struct {
-	RunID          string    `json:"run_id"`
-	TaskID         int64     `json:"task_id"`
-	Worker         string    `json:"worker"`
-	IntentID       int64     `json:"intent_id,omitempty"`
-	Target         string    `json:"target"`
-	Wordlist       string    `json:"wordlist"`
-	WordlistSHA256 string    `json:"wordlist_sha256"`
-	EntriesTested  int       `json:"entries_tested"`
-	OutputPath     string    `json:"output_path"`
-	OutputSHA256   string    `json:"output_sha256"`
-	StartedAt      time.Time `json:"started_at"`
-	FinishedAt     time.Time `json:"finished_at"`
+	RunID          string         `json:"run_id"`
+	TaskID         int64          `json:"task_id"`
+	Worker         string         `json:"worker"`
+	IntentID       int64          `json:"intent_id"`
+	Target         string         `json:"target"`
+	Wordlist       string         `json:"wordlist"`
+	WordlistSHA256 string         `json:"wordlist_sha256"`
+	EntriesTested  int            `json:"entries_tested"`
+	ResponseCount  int            `json:"response_count"`
+	ErrorCount     int            `json:"error_count"`
+	StatusCounts   map[string]int `json:"status_counts"`
+	OutputPath     string         `json:"output_path"`
+	OutputSHA256   string         `json:"output_sha256"`
+	StartedAt      time.Time      `json:"started_at"`
+	FinishedAt     time.Time      `json:"finished_at"`
+	// Signature is an HMAC-SHA256 over every other field, made with a key held by
+	// the panel process and never exposed to the worker filesystem. A worker can
+	// write files under its run directory, but cannot mint a manifest that this
+	// verifier accepts.
+	Signature string `json:"signature,omitempty"`
+}
+
+var wordlistManifestKey = func() []byte {
+	if raw := strings.TrimSpace(os.Getenv("ARTEX_WORDLIST_HMAC_KEY")); raw != "" {
+		return []byte(raw)
+	}
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		panic("wordlist manifest key: " + err.Error())
+	}
+	return b
+}()
+
+func wordlistManifestPayload(m wordlistRunManifest) ([]byte, error) {
+	m.Signature = ""
+	return json.Marshal(m)
+}
+
+func signWordlistManifest(m *wordlistRunManifest) {
+	if m == nil {
+		return
+	}
+	payload, err := wordlistManifestPayload(*m)
+	if err != nil {
+		m.Signature = ""
+		return
+	}
+	mac := hmac.New(sha256.New, wordlistManifestKey)
+	_, _ = mac.Write(payload)
+	m.Signature = hex.EncodeToString(mac.Sum(nil))
+}
+
+func verifyWordlistManifestSignature(m wordlistRunManifest) bool {
+	if strings.TrimSpace(m.Signature) == "" {
+		return false
+	}
+	payload, err := wordlistManifestPayload(m)
+	if err != nil {
+		return false
+	}
+	got, err := hex.DecodeString(m.Signature)
+	if err != nil {
+		return false
+	}
+	mac := hmac.New(sha256.New, wordlistManifestKey)
+	_, _ = mac.Write(payload)
+	return hmac.Equal(got, mac.Sum(nil))
 }
 
 func (t *ToolSet) runWordlist(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
@@ -132,12 +188,14 @@ func (t *ToolSet) runWordlist(ctx context.Context, in json.RawMessage, tc *actoo
 	runID := newWordlistRunID(t.taskID)
 	outputRel := filepath.ToSlash(filepath.Join("wordlist-runs", runID+".jsonl"))
 	started := time.Now().UTC()
+	if SandboxRequired() && strings.TrimSpace(t.httpProxy) == "" {
+		return actool.Errorf("wordlist_run: sandbox mode requires the recording proxy, but no proxy is configured; refusing a direct run"), nil
+	}
 	client, cerr := t.webToolClient(ctx, "wordlist_run")
 	if cerr != nil {
-		client = &http.Client{Timeout: timeout}
-	} else {
-		client.Timeout = timeout
+		return actool.Errorf("wordlist_run: recording-proxy client unavailable: " + cerr.Error() + "; refusing to fall back to a direct HTTP client"), nil
 	}
+	client.Timeout = timeout
 	lines := make([]wordlistResultLine, len(entries))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, threads)
@@ -208,11 +266,23 @@ func (t *ToolSet) runWordlist(ctx context.Context, in json.RawMessage, tc *actoo
 		Wordlist:       wordlistPath,
 		WordlistSHA256: wordlistSHA(wordlistPath),
 		EntriesTested:  tested,
+		StatusCounts:   statusCounts(lines),
 		OutputPath:     outputRel,
 		OutputSHA256:   hex.EncodeToString(outSHA[:]),
 		StartedAt:      started,
 		FinishedAt:     finished,
 	}
+	for _, line := range lines {
+		if strings.TrimSpace(line.URL) == "" {
+			continue
+		}
+		if line.Error != "" {
+			manifest.ErrorCount++
+		} else if line.Status > 0 {
+			manifest.ResponseCount++
+		}
+	}
+	signWordlistManifest(&manifest)
 	manifestBytes, _ := json.MarshalIndent(manifest, "", "  ")
 	if err := os.MkdirAll(filepath.Join(runDir, "wordlist-runs"), 0o755); err != nil {
 		return actool.Errorf("wordlist_run: create artifact directory: " + err.Error()), nil
@@ -234,7 +304,9 @@ func (t *ToolSet) runWordlist(ctx context.Context, in json.RawMessage, tc *actoo
 		"output_sha256":   manifest.OutputSHA256,
 		"started_at":      started.Format(time.RFC3339Nano),
 		"finished_at":     finished.Format(time.RFC3339Nano),
-		"status_counts":   statusCounts(lines),
+		"status_counts":   manifest.StatusCounts,
+		"response_count":  manifest.ResponseCount,
+		"error_count":     manifest.ErrorCount,
 		"note":            "Pass run_id (or artifact_path) to record_coverage.discovery_artifact.wordlist_run; do not retype counts.",
 	})
 }
@@ -253,26 +325,115 @@ func (t *ToolSet) runDirFor(tc *actool.ToolContext) string {
 	return filepath.Join(t.workBase, "tasks", strconv.FormatInt(t.taskID, 10), leaf)
 }
 
+// wordlistRoots are the only filesystem roots a discovery run may read from.
+// /app/skills is deliberately not a blanket root: only a skill's explicit
+// wordlists/ subdirectory is a wordlist source.
+func wordlistRoots() []string {
+	roots := []string{"/opt/wordlists", "/usr/share/wordlists"}
+	if v := strings.TrimSpace(os.Getenv("WORDLISTS_DIR")); v != "" && filepath.IsAbs(v) {
+		roots = append(roots, v)
+	}
+	return roots
+}
+
+func withinDir(root, target string) bool {
+	root = filepath.Clean(root)
+	target = filepath.Clean(target)
+	if pathInside(root, target) {
+		return true
+	}
+	// EvalSymlinks also expands Windows 8.3 short names (D:\ARTEX-~1) and
+	// resolves symlinked workspace roots. Compare the canonical forms too so a
+	// short root and a long target are not reported as different trees.
+	return pathInside(canonicalPath(root), canonicalPath(target))
+}
+
+func pathInside(root, target string) bool {
+	rel, err := filepath.Rel(root, target)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	return true
+}
+
+func canonicalPath(p string) string {
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		p = resolved
+	}
+	return filepath.Clean(p)
+}
+
+func isSkillWordlistPath(p string) bool {
+	p = filepath.ToSlash(filepath.Clean(p))
+	const root = "/app/skills"
+	if !strings.HasPrefix(p, root+"/") {
+		return false
+	}
+	rel := strings.TrimPrefix(p, root+"/")
+	parts := strings.Split(rel, "/")
+	// <skill>/wordlists/<file...>: the explicit wordlist directory only.
+	return len(parts) >= 3 && parts[1] == "wordlists"
+}
+
 func resolveWordlistPath(runDir, raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", errors.New("wordlist_run: wordlist is required")
 	}
-	candidates := []string{}
-	if filepath.IsAbs(raw) {
-		candidates = append(candidates, raw)
-	} else {
-		candidates = append(candidates, filepath.Join(runDir, raw))
+	if runDir == "" {
+		return "", errors.New("wordlist_run: no task workspace")
 	}
-	if strings.HasPrefix(raw, "/opt/wordlists/") || strings.HasPrefix(raw, "/app/skills/") {
-		candidates = append(candidates, raw)
-	}
-	for _, c := range candidates {
-		if st, err := os.Stat(c); err == nil && !st.IsDir() {
-			return c, nil
+	// Reject traversal before filesystem resolution, including Windows-style
+	// separators when the panel itself runs on Windows.
+	for _, part := range strings.FieldsFunc(raw, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if part == ".." {
+			return "", fmt.Errorf("wordlist_run: wordlist path %q contains '..' and is not allowed", raw)
 		}
 	}
-	return "", fmt.Errorf("wordlist_run: wordlist %q is not readable in this worker. Searched: %s. Do not invent a run; use an existing workspace wordlist, or record the missing wordlist as a needs_follow_up capability gap (native enumeration is the fallback).", raw, strings.Join(candidates, ", "))
+	candidate := raw
+	if !filepath.IsAbs(candidate) {
+		candidate = filepath.Join(runDir, candidate)
+	}
+	candidate = filepath.Clean(candidate)
+	allowed := withinDir(runDir, candidate) || isSkillWordlistPath(candidate)
+	if !allowed {
+		for _, root := range wordlistRoots() {
+			if withinDir(root, candidate) {
+				allowed = true
+				break
+			}
+		}
+	}
+	if !allowed {
+		return "", fmt.Errorf("wordlist_run: wordlist %q is outside the allowed roots (task run directory, /opt/wordlists, /usr/share/wordlists, or /app/skills/*/wordlists)", raw)
+	}
+	resolved, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		return "", fmt.Errorf("wordlist_run: wordlist %q is not readable in this worker: %v. Do not invent a run; use an existing workspace wordlist, or record the missing wordlist as a needs_follow_up capability gap (native enumeration is the fallback).", raw, err)
+	}
+	resolved = filepath.Clean(resolved)
+	// Re-check the roots after EvalSymlinks: a symlink inside the workspace must
+	// not become a read of /etc/shadow or another arbitrary file.
+	allowed = withinDir(runDir, resolved) || isSkillWordlistPath(resolved)
+	if !allowed {
+		for _, root := range wordlistRoots() {
+			if withinDir(root, resolved) {
+				allowed = true
+				break
+			}
+		}
+	}
+	if !allowed {
+		return "", fmt.Errorf("wordlist_run: wordlist %q resolves outside the allowed roots", raw)
+	}
+	st, err := os.Stat(resolved)
+	if err != nil || st.IsDir() {
+		return "", fmt.Errorf("wordlist_run: wordlist %q is not a readable regular file", raw)
+	}
+	return resolved, nil
 }
 
 func readWordlist(path string, max int) ([]string, int64, error) {
@@ -344,7 +505,12 @@ func wordlistSHA(path string) string {
 func statusCounts(lines []wordlistResultLine) map[string]int {
 	out := map[string]int{}
 	for _, l := range lines {
-		if l.Status > 0 {
+		if strings.TrimSpace(l.URL) == "" {
+			continue
+		}
+		if l.Error != "" {
+			out["error"]++
+		} else if l.Status > 0 {
 			out[strconv.Itoa(l.Status)]++
 		}
 	}

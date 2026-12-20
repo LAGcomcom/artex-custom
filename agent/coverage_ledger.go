@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -62,8 +63,11 @@ func (t *ToolSet) recordCoverage() actool.CoreTool {
 					return actool.Errorf(err.Error()), nil
 				}
 			}
+			var discoveryFactID int64
 			if needDiscoveryFact {
-				if _, ferr := recordDiscoveryCoverageFact(t.ts, t.ownerNode, e.Surface, *raw.DiscoveryArtifact); ferr != nil {
+				var ferr error
+				discoveryFactID, ferr = recordDiscoveryCoverageFact(t.ts, t.ownerNode, e.Surface, *raw.DiscoveryArtifact)
+				if ferr != nil {
 					return actool.Errorf(ferr.Error()), nil
 				}
 			}
@@ -74,7 +78,11 @@ func (t *ToolSet) recordCoverage() actool.CoreTool {
 			if len(gaps) > 0 {
 				return actool.Text("recorded, but counted as a gap: " + gaps[0].Kind), nil
 			}
-			return actool.Text("recorded"), nil
+			res := actool.Text("recorded")
+			if discoveryFactID > 0 {
+				res.Extra = append(res.Extra, llm.UserText(fmt.Sprintf("[record_coverage] discovery_artifact_id=%d — cite this id (or record_coverage #%d) when declaring the route space exhausted.", discoveryFactID, discoveryFactID)))
+			}
+			return res, nil
 		})
 }
 

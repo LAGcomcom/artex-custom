@@ -42,13 +42,20 @@ func (g *gatedSkillTool) Call(ctx context.Context, input json.RawMessage, tc *ac
 	if m, ok := g.metas[strings.TrimSpace(in.Name)]; ok {
 		caps := g.caps
 		if live, ok := WorkerCapabilitiesFromContext(ctx); ok {
-			caps = live
+			// Commands/Paths are facts about THIS run's probe and must come from
+			// the live view. MCPs/NativeTools, however, are assembled by the
+			// host (the gate sees enabled MCP servers and the final tool set)
+			// and are not carried by the worker probe: a wholesale replacement
+			// silently loses them and blocks e.g. java-auth-audit's jar mode
+			// even when java-decompile-mcp is connected. Merge those two
+			// namespaces and keep both provenance strings.
+			caps = mergeGateCapabilities(live, g.caps)
 		}
 		ev := EvaluateSkill(m, caps, in.Args)
 		if !ev.OK {
-			missing := strings.Join(ev.Missing, "; ")
-			log.Printf("[skill] blocked %s: missing %s", m.Name, missing)
-			return actool.Errorf(fmt.Sprintf("Skill %q is not available in this worker: missing %s. The skill body was NOT loaded. Do not follow its procedure; use the native tools, or record the missing capability as needs_follow_up.", m.Name, missing)), nil
+			missing := strings.Join(append(append([]string{}, ev.Missing...), ev.Unverified...), "; ")
+			log.Printf("[skill] blocked %s: missing/unverified %s", m.Name, missing)
+			return actool.Errorf(fmt.Sprintf("Skill %q is not available in this worker: missing or unverified %s. The skill body was NOT loaded. Do not follow its procedure; use the native tools, or record the missing capability as needs_follow_up.", m.Name, missing)), nil
 		}
 		res, err := g.CoreTool.Call(ctx, input, tc)
 		if err != nil || !ev.OK {

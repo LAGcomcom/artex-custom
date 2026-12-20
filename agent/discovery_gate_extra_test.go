@@ -92,3 +92,98 @@ func TestDiscoveryCoverageCrossHostAndMinimumWordlist(t *testing.T) {
 		t.Fatalf("expected same-host main.lab.local exhaustion accepted, got err=%v res=%s", err, res.Flatten())
 	}
 }
+
+func TestDiscoveryClaimHostExtractionExcludesIPsAndVersions(t *testing.T) {
+	got := extractDiscoveryClaimHosts("https://app.lab.local 10.0.0.8 v1.2.3 123 1.2.3.4")
+	if len(got) != 1 || got[0] != "app.lab.local" {
+		t.Fatalf("host extraction = %#v, want only app.lab.local", got)
+	}
+}
+
+func TestDiscoveryClaimRecognizesChineseExhaustion(t *testing.T) {
+	for _, claim := range []string{
+		"路由空间已穷尽，没有更多 API 路由",
+		"接口已全部测完，没有更多路由",
+		"已穷尽所有路由",
+	} {
+		if !isRouteExhaustionClaim(claim) {
+			t.Fatalf("Chinese exhaustion claim not recognized: %q", claim)
+		}
+	}
+}
+
+func completeDiscoveryArtifactForGate() DiscoveryArtifact {
+	return DiscoveryArtifact{
+		WordlistRun:          DiscoveryWordlistRun{Wordlist: "api.txt", EntriesTested: 50, RunID: "wl-1-1234567890123456789-abcdefabcdef"},
+		NestedPaths:          []string{"/api/v1"},
+		ParametersTested:     []string{"id"},
+		MethodMatrix:         []string{"GET"},
+		StaticDocsJSReviewed: []string{"app.js"},
+	}
+}
+
+func TestDiscoveryClaimWithoutHostDoesNotUseAnyCoverage(t *testing.T) {
+	d := testDB(t)
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("discovery-no-host", "probe the application", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	store := d.Exploration(task.ExplorationID)
+	if _, err := recordDiscoveryCoverageFact(store, 0, "https://app.lab.local", completeDiscoveryArtifactForGate()); err != nil {
+		t.Fatal(err)
+	}
+	if missingDiscoveryCoverageErrorForClaim(store, "route space exhausted; no more API routes") == nil {
+		t.Fatal("a hostless claim must not be unlocked by any complete coverage")
+	}
+}
+
+func TestDiscoveryClaimBindsExplicitArtifactID(t *testing.T) {
+	d := testDB(t)
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("discovery-artifact-id", "probe https://app.lab.local", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	store := d.Exploration(task.ExplorationID)
+	idA, err := recordDiscoveryCoverageFact(store, 0, "https://app.lab.local", completeDiscoveryArtifactForGate())
+	if err != nil {
+		t.Fatal(err)
+	}
+	idB, err := recordDiscoveryCoverageFact(store, 0, "https://other.lab.local", completeDiscoveryArtifactForGate())
+	if err != nil {
+		t.Fatal(err)
+	}
+	good := fmt.Sprintf("route space exhausted on app.lab.local discovery_artifact_id=%d", idA)
+	if err := missingDiscoveryCoverageErrorForClaim(store, good); err != nil {
+		t.Fatalf("matching artifact id should pass: %v", err)
+	}
+	bad := fmt.Sprintf("route space exhausted on app.lab.local discovery_artifact_id=%d", idB)
+	if err := missingDiscoveryCoverageErrorForClaim(store, bad); err == nil {
+		t.Fatal("an artifact id for another host must not pass")
+	}
+}
+
+func TestDiscoveryCoverageScanFindsOlderFactsPast500(t *testing.T) {
+	d := testDB(t)
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("discovery-pages", "probe https://app.lab.local", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	store := d.Exploration(task.ExplorationID)
+	if _, err := recordDiscoveryCoverageFact(store, 0, "https://app.lab.local", completeDiscoveryArtifactForGate()); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 520; i++ {
+		if _, err := store.AddNode(db.KindFact, map[string]any{"summary": fmt.Sprintf("noise %d", i), "source": "tool_output", "confidence": "observed"}, 0, "confirmed", "system", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := missingDiscoveryCoverageErrorForClaim(store, "route space exhausted on app.lab.local"); err != nil {
+		t.Fatalf("older coverage must be found past the first 500 facts: %v", err)
+	}
+}

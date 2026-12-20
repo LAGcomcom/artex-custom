@@ -75,7 +75,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 			if allReg, err := loadSkillsConfined(skillDir); err == nil && allReg != nil {
 				for _, s := range allReg.List() {
 					if s.Dir != "" && visibleNames[filepath.Base(s.Dir)] {
-						for _, srv := range s.MCPs {
+						for _, srv := range appendUniqueStrings(s.MCPs, declaredSkillMCPs(s.Dir)...) {
 							gatedAll[srv] = true
 						}
 					}
@@ -107,8 +107,9 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 							log.Printf("[skill] hidden %s: missing %s", meta.Name, strings.Join(ev.Missing, "; "))
 							continue
 						}
-						meta.Dir = agent.SkillWorkerDir(meta.Dir)
+						meta.Dir = agent.SkillWorkerDir(ctx, meta.Dir)
 						s.Dir = meta.Dir
+						s.MCPs = appendUniqueStrings(s.MCPs, meta.RequiresMCPs...)
 						reg.Add(s)
 						skillMetas = append(skillMetas, meta)
 					}
@@ -117,7 +118,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					}
 				}
 			}
-			// A server named by any visible skill's `mcps:` is skill-gated: its tools
+			// A server named by any visible skill's `mcps:`/`requires_mcps:` is skill-gated: its tools
 			// are deferred + locked (not in the global block) until that skill loads.
 			gated := map[string]bool{}
 			if reg != nil {
@@ -298,6 +299,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 			UnlockSkill:              unlockSkill,
 			SkillIndex:               skillIndex,
 			SkillRouter:              skillRouter,
+			AllSkillMetas:            allSkillMetas,
 		}
 		return extra, def, cleanup
 	})
@@ -308,6 +310,32 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 // not start a forged log line.
 func logMCPFailure(name, stage string, err error) {
 	log.Printf("[mcp] %s %s failed: %q", name, stage, err.Error())
+}
+
+// declaredSkillMCPs reads ARTEX's requires_mcps metadata. Norma's own parser
+// only recognizes mcps:, so the server must carry the declared names forward
+// for skill-gated MCP visibility and OnInvoke unlocking.
+func declaredSkillMCPs(dir string) []string {
+	meta, err := agent.LoadSkillMetaFile(dir)
+	if err != nil {
+		return nil
+	}
+	return meta.RequiresMCPs
+}
+
+func appendUniqueStrings(dst []string, values ...string) []string {
+	seen := make(map[string]bool, len(dst)+len(values))
+	for _, v := range dst {
+		seen[v] = true
+	}
+	for _, v := range values {
+		v = strings.TrimSpace(v)
+		if v != "" && !seen[v] {
+			seen[v] = true
+			dst = append(dst, v)
+		}
+	}
+	return dst
 }
 
 func idSet(ids []int64) map[int64]bool {

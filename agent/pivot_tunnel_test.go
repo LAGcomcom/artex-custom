@@ -38,11 +38,15 @@ func TestPivotTunnelUsesWorkspaceProxychainsConfig(t *testing.T) {
 func TestSkillWorkerDirUsesWorkerRootInSandbox(t *testing.T) {
 	defer func() { SetSandboxExecutor(nil) }()
 	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired})
-	if got := SkillWorkerDir("/panel/skills/api-recon"); got != "/app/skills/api-recon" {
+	sandboxCtx := WithSandboxRunInfo(t.Context(), SandboxRunInfo{TaskID: "1"})
+	if got := SkillWorkerDir(sandboxCtx, "/panel/skills/api-recon"); got != "/app/skills/api-recon" {
 		t.Fatalf("sandbox skill dir = %q, want /app/skills/api-recon", got)
 	}
+	if got := SkillWorkerDir(t.Context(), "/panel/skills/api-recon"); got != "/panel/skills/api-recon" {
+		t.Fatalf("chat/planner without sandbox context must keep panel path, got %q", got)
+	}
 	SetSandboxExecutor(nil)
-	if got := SkillWorkerDir("/panel/skills/api-recon"); got != "/panel/skills/api-recon" {
+	if got := SkillWorkerDir(t.Context(), "/panel/skills/api-recon"); got != "/panel/skills/api-recon" {
 		t.Fatalf("local skill dir = %q, want the panel path", got)
 	}
 }

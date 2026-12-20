@@ -3,8 +3,10 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
@@ -86,8 +88,9 @@ func (a DiscoveryArtifact) CompactSummary() string {
 }
 
 var (
-	routeExhaustionClaimRe = regexp.MustCompile(`(?i)\b(route(?:\s+space)?\s+exhaust(?:ed|ion)?|exhaust(?:ed|ion)\s+(?:all\s+)?routes|no\s+(?:more\s+)?(?:api\s+)?routes|endpoint(?:\s+space)?\s+exhaust(?:ed|ion)?|(?:all|404)\s+(?:on\s+)?\d+\s+root\s+nouns?|wordlist\s+exhaust(?:ed|ion)?|surface\s+exhaust(?:ed|ion)?)\b`)
+	routeExhaustionClaimRe = regexp.MustCompile(`(?i)(\b(route(?:\s+space)?\s+exhaust(?:ed|ion)?|exhaust(?:ed|ion)\s+(?:all\s+)?routes|no\s+(?:more\s+)?(?:api\s+)?routes|endpoint(?:\s+space)?\s+exhaust(?:ed|ion)?|(?:all|404)\s+(?:on\s+)?\d+\s+root\s+nouns?|wordlist\s+exhaust(?:ed|ion)?|surface\s+exhaust(?:ed|ion)?)\b|路由空间(?:已|被)?穷尽|路由(?:已|被)?穷尽|(?:所有|全部)(?:的)?(?:API)?路由(?:都)?(?:已|被)?(?:穷尽|枚举完|测完)|没有更多(?:的)?(?:API)?路由|穷尽(?:所有|全部)?(?:的)?(?:API)?路由|(?:路由|接口|端点|路径)(?:已|被)?(?:枚举完|测完|穷尽)|(?:枚举|测试|扫描)完(?:所有|全部)?(?:的)?(?:API)?路由|接口(?:空间)?(?:已|被)?穷尽|端点(?:空间)?(?:已|被)?穷尽|路径(?:空间)?(?:已|被)?穷尽|面(?:已|被)?穷尽|根(?:名词|路径)(?:都)?(?:已|被)?(?:测完|穷尽)|wordlist(?:已|被)?(?:耗尽|穷尽)|(?:目录|字典)(?:已|被)?(?:扫完|穷尽))`)
 	dottedHostTokenRe      = regexp.MustCompile(`(?i)\b([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+)\b`)
+	discoveryArtifactIDRe  = regexp.MustCompile(`(?i)(?:discovery[_ -]?artifact|coverage[_ -]?artifact|record_coverage)(?:[ _-]*(?:id|#))?\s*[:=#]?\s*([0-9]+)`)
 )
 
 func isRouteExhaustionClaim(text string) bool {
@@ -141,12 +144,53 @@ func isLikelyNonHostFilename(tok string) bool {
 	return false
 }
 
+func isLikelyVersionOrNumericToken(tok string) bool {
+	tok = strings.TrimSpace(strings.ToLower(tok))
+	if tok == "" {
+		return true
+	}
+	labels := strings.Split(tok, ".")
+	allNumeric := true
+	for _, label := range labels {
+		label = strings.TrimPrefix(label, "v")
+		if label == "" {
+			return true
+		}
+		if _, err := strconv.Atoi(label); err != nil {
+			allNumeric = false
+			break
+		}
+	}
+	if allNumeric {
+		return true
+	}
+	if _, err := strconv.ParseFloat(tok, 64); err == nil {
+		return true
+	}
+	if strings.HasPrefix(tok, "v") && len(tok) > 1 && tok[1] >= '0' && tok[1] <= '9' {
+		return true
+	}
+	return false
+}
+
+func isLikelyNonHostToken(tok string) bool {
+	tok = strings.TrimSpace(strings.ToLower(tok))
+	if tok == "" || isLikelyNonHostFilename(tok) {
+		return true
+	}
+	// Dotted numbers are IP addresses or versions, never extra hostnames.
+	if net.ParseIP(tok) != nil {
+		return true
+	}
+	return isLikelyVersionOrNumericToken(tok)
+}
+
 func extractDiscoveryClaimHosts(text string) []string {
 	seen := map[string]bool{}
 	var hosts []string
 	add := func(h string) {
 		h = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), "."))
-		if h == "" || seen[h] {
+		if h == "" || seen[h] || isLikelyNonHostToken(h) {
 			return
 		}
 		seen[h] = true
@@ -159,16 +203,45 @@ func extractDiscoveryClaimHosts(text string) []string {
 	}
 	for _, m := range dottedHostTokenRe.FindAllStringSubmatch(text, 16) {
 		if len(m) == 2 {
-			tok := strings.ToLower(m[1])
-			if !isLikelyNonHostFilename(tok) {
-				add(tok)
-			}
+			add(strings.ToLower(m[1]))
 		}
 	}
 	return hosts
 }
 
+// extractDiscoveryScopeTokens is used only when a claim has no domain host. It
+// permits an IP as the task declared surface (an IP target is common), while
+// still rejecting versions and bare numeric tokens as extra hosts.
+func extractDiscoveryScopeTokens(text string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(tok string) {
+		tok = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(tok), "."))
+		if tok == "" || seen[tok] || isLikelyNonHostFilename(tok) {
+			return
+		}
+		if net.ParseIP(tok) == nil && isLikelyVersionOrNumericToken(tok) {
+			return
+		}
+		seen[tok] = true
+		out = append(out, tok)
+	}
+	for _, raw := range probeURLRe.FindAllString(text, 16) {
+		clean := strings.TrimRight(raw, ".,;:'\")")
+		if u, err := url.Parse(clean); err == nil && u.Hostname() != "" {
+			add(u.Hostname())
+		}
+	}
+	for _, m := range dottedHostTokenRe.FindAllStringSubmatch(text, 16) {
+		if len(m) == 2 {
+			add(m[1])
+		}
+	}
+	return out
+}
+
 type storedDiscoveryCoverage struct {
+	id      int64
 	surface string
 	host    string
 	art     DiscoveryArtifact
@@ -192,6 +265,7 @@ func decodeDiscoveryCoverageNode(n *db.Node) (storedDiscoveryCoverage, bool) {
 		host = normalizeDiscoverySurfaceHost(p.Surface)
 	}
 	return storedDiscoveryCoverage{
+		id:      n.ID,
 		surface: strings.ToLower(strings.TrimSpace(p.Surface)),
 		host:    host,
 		art:     *p.Artifact,
@@ -202,7 +276,52 @@ func hasCompleteDiscoveryCoverageForClaim(ts *db.ExplorationStore, claimText str
 	if ts == nil {
 		return false
 	}
-	nodes, err := ts.ListByKind(db.KindFact, 500)
+	claimHosts := extractDiscoveryClaimHosts(claimText)
+	claimTargets := claimHosts
+	if len(claimTargets) == 0 {
+		claimTargets = extractDiscoveryScopeTokens(claimText)
+	}
+	if len(claimTargets) == 0 {
+		desc, goal, _ := ts.Root()
+		claimHosts = extractDiscoveryClaimHosts(desc + " " + goal)
+		claimTargets = claimHosts
+		if len(claimTargets) == 0 {
+			claimTargets = extractDiscoveryScopeTokens(desc + " " + goal)
+		}
+	}
+	// No host/surface in the claim and no task scope is not permission to use
+	// "any" complete coverage. It is an unbound exhaustion claim: fail closed.
+	if len(claimTargets) == 0 {
+		return false
+	}
+
+	// An explicit record_coverage artifact id is the strongest binding. Accept it
+	// only when that node is a complete discovery coverage fact for the claimed
+	// host/surface.
+	if id := discoveryArtifactIDFromClaim(claimText); id > 0 {
+		n, err := ts.GetNode(id)
+		if err != nil {
+			return false
+		}
+		sc, ok := decodeDiscoveryCoverageNode(n)
+		if !ok || len(sc.art.MissingChecks()) > 0 {
+			return false
+		}
+		for _, targetHost := range claimTargets {
+			if sc.host != "" && sc.host == targetHost {
+				continue
+			}
+			if sc.surface != "" && (sc.surface == targetHost || strings.Contains(strings.ToLower(claimText), sc.surface)) {
+				continue
+			}
+			return false
+		}
+		return true
+	}
+
+	nodes, err := db.CollectKindPages(func(before int64) ([]*db.Node, bool, error) {
+		return ts.ListByKindPage(db.KindFact, before, 500)
+	})
 	if err != nil {
 		return false
 	}
@@ -216,17 +335,8 @@ func hasCompleteDiscoveryCoverageForClaim(ts *db.ExplorationStore, claimText str
 		return false
 	}
 
-	claimHosts := extractDiscoveryClaimHosts(claimText)
-	if len(claimHosts) == 0 {
-		desc, goal, _ := ts.Root()
-		claimHosts = extractDiscoveryClaimHosts(desc + " " + goal)
-	}
-	if len(claimHosts) == 0 {
-		return true
-	}
-
 	claimLower := strings.ToLower(strings.TrimSpace(claimText))
-	for _, targetHost := range claimHosts {
+	for _, targetHost := range claimTargets {
 		var matched bool
 		for _, sc := range complete {
 			if sc.host != "" && sc.host == targetHost {
@@ -243,6 +353,18 @@ func hasCompleteDiscoveryCoverageForClaim(ts *db.ExplorationStore, claimText str
 		}
 	}
 	return true
+}
+
+func discoveryArtifactIDFromClaim(text string) int64 {
+	m := discoveryArtifactIDRe.FindStringSubmatch(text)
+	if len(m) != 2 {
+		return 0
+	}
+	id, err := strconv.ParseInt(m[1], 10, 64)
+	if err != nil || id <= 0 {
+		return 0
+	}
+	return id
 }
 
 func recordDiscoveryCoverageFact(ts *db.ExplorationStore, intentID int64, surface string, art DiscoveryArtifact) (int64, error) {
@@ -279,9 +401,12 @@ func missingDiscoveryCoverageErrorForClaim(ts *db.ExplorationStore, claimText st
 		return nil
 	}
 	hosts := extractDiscoveryClaimHosts(claimText)
+	if len(hosts) == 0 {
+		hosts = extractDiscoveryScopeTokens(claimText)
+	}
 	scopeNote := ""
 	if len(hosts) > 0 {
 		scopeNote = fmt.Sprintf(" matching target host/surface %s", strings.Join(hosts, ", "))
 	}
-	return fmt.Errorf("route space cannot be declared exhausted without a complete record_coverage discovery_artifact%s covering all 5 checks: (a) wordlist_run with a real run_id or artifact_path from the wordlist_run tool (entries_tested >= %d), (b) nested_paths under discovered routes, (c) parameters_tested, (d) method_matrix, (e) static_docs_js_reviewed; a shallow 404 on root nouns is not exhaustive. If this worker has no readable wordlist, do not invent one — record the missing wordlist as needs_follow_up and use native enumeration instead", scopeNote, MinDiscoveryWordlistEntries)
+	return fmt.Errorf("route space cannot be declared exhausted without a complete record_coverage discovery_artifact%s covering all 5 checks: (a) wordlist_run with a real run_id or artifact_path from the wordlist_run tool (entries_tested >= %d), (b) nested_paths under discovered routes, (c) parameters_tested, (d) method_matrix, (e) static_docs_js_reviewed; a shallow 404 on root nouns is not exhaustive. Cite the returned discovery_artifact_id=<id> (or record_coverage #<id>) when making the exhaustion claim, or name the explicit host/surface. If this worker has no readable wordlist, do not invent one — record the missing wordlist as needs_follow_up and use native enumeration instead", scopeNote, MinDiscoveryWordlistEntries)
 }

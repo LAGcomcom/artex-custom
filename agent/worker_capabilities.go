@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/sandbox"
+	"golang.org/x/sync/singleflight"
 )
 
 // WorkerSkillRoot is the path where a sandbox worker sees the skill tree. The
@@ -30,10 +31,12 @@ func WorkerSkillRoot() string {
 }
 
 // SkillWorkerDir maps a panel-side skill directory to the path the worker can
-// read. Outside sandbox mode the panel and worker are the same host, so the real
-// directory stays correct (and local development keeps working).
-func SkillWorkerDir(panelDir string) string {
-	if !SandboxRequired() {
+// read. A sandbox-required process is not enough: the CURRENT RUN must carry a
+// task sandbox context. Standalone chat and planner runs have no task sandbox and
+// must keep the panel path; giving them /app/skills would hand out a worker-image
+// path they cannot read. Local (non-sandbox) development also keeps panelDir.
+func SkillWorkerDir(ctx context.Context, panelDir string) string {
+	if !SandboxRequired() || SandboxContextMissing(ctx) {
 		return panelDir
 	}
 	return path.Join(WorkerSkillRoot(), filepath.Base(panelDir))
@@ -44,35 +47,39 @@ func SkillWorkerDir(panelDir string) string {
 // state: every skill that declares a requirement is filtered rather than
 // optimistically allowed.
 type CapabilityView struct {
-	ImageID     string
-	ImageDigest string
-	Known       bool
-	Commands    map[string]bool
-	Paths       map[string]bool
-	Env         map[string]bool
-	NativeTools map[string]bool
-	MCPs        map[string]bool
-	Details     map[string]string
-	ProbedAt    time.Time
-	Source      string
-	Reason      string
+	ImageID        string
+	ImageDigest    string
+	Known          bool
+	Commands       map[string]bool
+	Paths          map[string]bool
+	Env            map[string]bool
+	NativeTools    map[string]bool
+	MCPs           map[string]bool
+	Details        map[string]string
+	ProbedCommands map[string]bool // probe looked at this command (found or confirmed absent)
+	ProbedPaths    map[string]bool // probe looked at this exact path (readable or denied)
+	ProbedAt       time.Time
+	Source         string
+	Reason         string
 }
 
 // CapabilityViewFromSandbox converts the wire model.
 func CapabilityViewFromSandbox(c sandbox.WorkerCapabilities) CapabilityView {
 	return CapabilityView{
-		ImageID:     c.ImageID,
-		ImageDigest: c.ImageDigest,
-		Known:       c.Known,
-		Commands:    cloneBoolMap(c.Commands),
-		Paths:       cloneBoolMap(c.Paths),
-		Env:         cloneBoolMap(c.Env),
-		NativeTools: cloneBoolMap(c.NativeTools),
-		MCPs:        cloneBoolMap(c.MCPs),
-		Details:     cloneStringMap(c.Details),
-		ProbedAt:    c.ProbedAt,
-		Source:      "probe",
-		Reason:      c.Error,
+		ImageID:        c.ImageID,
+		ImageDigest:    c.ImageDigest,
+		Known:          c.Known,
+		Commands:       cloneBoolMap(c.Commands),
+		Paths:          cloneBoolMap(c.Paths),
+		Env:            cloneBoolMap(c.Env),
+		NativeTools:    cloneBoolMap(c.NativeTools),
+		MCPs:           cloneBoolMap(c.MCPs),
+		Details:        cloneStringMap(c.Details),
+		ProbedCommands: cloneBoolMap(c.ProbedCommands),
+		ProbedPaths:    cloneBoolMap(c.ProbedPaths),
+		ProbedAt:       c.ProbedAt,
+		Source:         "probe",
+		Reason:         c.Error,
 	}
 }
 
@@ -80,6 +87,49 @@ func cloneBoolMap(in map[string]bool) map[string]bool {
 	out := map[string]bool{}
 	for k, v := range in {
 		out[k] = v
+	}
+	return out
+}
+
+func unionBoolMaps(a, b map[string]bool) map[string]bool {
+	out := cloneBoolMap(a)
+	for k, v := range b {
+		if v {
+			out[k] = true
+		}
+	}
+	return out
+}
+
+// mergeGateCapabilities keeps the current run's Commands/Paths (the probe facts
+// for THIS worker) while preserving host-assembled MCPs and native tools. The
+// gate is constructed before the worker run context exists; replacing it wholesale
+// loses those namespaces and makes requires_mcps/requires_tools fail falsely.
+func mergeGateCapabilities(run, gate CapabilityView) CapabilityView {
+	out := run
+	out.MCPs = unionBoolMaps(run.MCPs, gate.MCPs)
+	out.NativeTools = unionBoolMaps(run.NativeTools, gate.NativeTools)
+	if out.ImageID == "" {
+		out.ImageID = gate.ImageID
+	}
+	if out.ImageDigest == "" {
+		out.ImageDigest = gate.ImageDigest
+	}
+	if out.ProbedAt.IsZero() {
+		out.ProbedAt = gate.ProbedAt
+	}
+	if out.Reason == "" {
+		out.Reason = gate.Reason
+	}
+	runSource := strings.TrimSpace(run.Source)
+	gateSource := strings.TrimSpace(gate.Source)
+	switch {
+	case runSource == "":
+		out.Source = gateSource
+	case gateSource != "" && gateSource != runSource:
+		out.Source = runSource + "+gate:" + gateSource
+	default:
+		out.Source = runSource
 	}
 	return out
 }
@@ -100,13 +150,15 @@ func ParseCapabilityProbe(stdout, stderr string) CapabilityView {
 // UnknownCapabilityView is the conservative fallback.
 func UnknownCapabilityView(reason string) CapabilityView {
 	return CapabilityView{
-		Known:    false,
-		Commands: map[string]bool{},
-		Paths:    map[string]bool{},
-		Env:      map[string]bool{},
-		Details:  map[string]string{},
-		Source:   "unknown",
-		Reason:   reason,
+		Known:          false,
+		Commands:       map[string]bool{},
+		Paths:          map[string]bool{},
+		Env:            map[string]bool{},
+		Details:        map[string]string{},
+		ProbedCommands: map[string]bool{},
+		ProbedPaths:    map[string]bool{},
+		Source:         "unknown",
+		Reason:         reason,
 	}
 }
 
@@ -131,6 +183,7 @@ var workerCapabilityProvider atomic.Pointer[func(context.Context) (sandbox.Worke
 // SetWorkerCapabilityProvider installs the runner-backed probe used by every
 // worker run. Nil clears it (tests then inject capabilities on the context).
 func SetWorkerCapabilityProvider(fn func(context.Context) (sandbox.WorkerCapabilities, error)) {
+	invalidateWorkerCapabilityCache()
 	if fn == nil {
 		workerCapabilityProvider.Store(nil)
 		return
@@ -138,68 +191,162 @@ func SetWorkerCapabilityProvider(fn func(context.Context) (sandbox.WorkerCapabil
 	workerCapabilityProvider.Store(&fn)
 }
 
-var capabilityCache struct {
-	mu   sync.Mutex
+const (
+	capabilityCacheTTL     = 60 * time.Second
+	capabilityProbeTimeout = 120 * time.Second
+)
+
+type capabilityCacheEntry struct {
 	view CapabilityView
 	at   time.Time
 }
 
-const capabilityCacheTTL = 60 * time.Second
+var capabilityCache struct {
+	mu      sync.Mutex
+	entries map[string]capabilityCacheEntry
+}
+
+var capabilityProbeGroup singleflight.Group
+
+func workerImageHint() string {
+	return strings.TrimSpace(os.Getenv("ARTEX_WORKER_IMAGE")) + "|" + strings.TrimSpace(os.Getenv("ARTEX_WORKER_IMAGE_DIGEST"))
+}
+
+// capabilityLookupKey scopes a cached probe to the provider, the explicit
+// ARTEX_WORKER_COMMANDS override, and any configured image identity hint. The
+// result's own ImageID/ImageDigest are checked again before a hit is returned,
+// so two worker images can never share one slot.
+func capabilityLookupKey(provider *func(context.Context) (sandbox.WorkerCapabilities, error)) string {
+	providerKey := "local"
+	if provider != nil {
+		providerKey = fmt.Sprintf("provider:%p", provider)
+	}
+	return strings.Join([]string{
+		"v=" + sandbox.CapabilityProbeVersion,
+		"provider=" + providerKey,
+		"image=" + workerImageHint(),
+		"override=" + strings.TrimSpace(os.Getenv("ARTEX_WORKER_COMMANDS")),
+	}, "|")
+}
+
+func capabilityCacheGet(key, hint string) (CapabilityView, bool) {
+	capabilityCache.mu.Lock()
+	defer capabilityCache.mu.Unlock()
+	entry, ok := capabilityCache.entries[key]
+	if !ok || !entry.view.Known || time.Since(entry.at) >= capabilityCacheTTL {
+		if ok {
+			delete(capabilityCache.entries, key)
+		}
+		return CapabilityView{}, false
+	}
+	if hint != "" {
+		id, digest := splitImageHint(hint)
+		if (id != "" && entry.view.ImageID != "" && id != entry.view.ImageID) ||
+			(digest != "" && entry.view.ImageDigest != "" && digest != entry.view.ImageDigest) {
+			return CapabilityView{}, false
+		}
+	}
+	return entry.view, true
+}
+
+func splitImageHint(hint string) (string, string) {
+	parts := strings.SplitN(hint, "|", 2)
+	if len(parts) == 2 {
+		return strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
+	}
+	return strings.TrimSpace(hint), ""
+}
+
+func capabilityCacheSet(key string, view CapabilityView) {
+	if !view.Known {
+		return // failures (timeouts, runner errors, incomplete probe output) are not cached
+	}
+	capabilityCache.mu.Lock()
+	if capabilityCache.entries == nil {
+		capabilityCache.entries = map[string]capabilityCacheEntry{}
+	}
+	capabilityCache.entries[key] = capabilityCacheEntry{view: view, at: time.Now()}
+	capabilityCache.mu.Unlock()
+}
+
+func invalidateWorkerCapabilityCache() {
+	capabilityCache.mu.Lock()
+	capabilityCache.entries = nil
+	capabilityCache.mu.Unlock()
+}
 
 // ResolveWorkerCapabilities returns the capability set for this run. Precedence:
 // explicit per-run context, then ARTEX_WORKER_COMMANDS override, then the live
-// runner probe (cached briefly). Any failure is Known=false.
+// runner probe (cached by image/provider scope). A run with no task sandbox
+// context must not borrow the worker image's capability view.
 func ResolveWorkerCapabilities(ctx context.Context) CapabilityView {
 	if ctx != nil {
 		if caps, ok := WorkerCapabilitiesFromContext(ctx); ok {
 			return applyCommandOverride(caps)
 		}
+		if SandboxContextMissing(ctx) {
+			return UnknownCapabilityView("no task sandbox context for this run; worker-image capabilities do not apply")
+		}
+	} else if SandboxRequired() {
+		return UnknownCapabilityView("no task sandbox context for this run; worker-image capabilities do not apply")
 	}
 	probed := probeWorkerCapabilities(ctx)
 	return applyCommandOverride(probed)
 }
 
 func probeWorkerCapabilities(ctx context.Context) CapabilityView {
-	capabilityCache.mu.Lock()
-	if time.Since(capabilityCache.at) < capabilityCacheTTL && capabilityCache.view.Source != "" {
-		v := capabilityCache.view
-		capabilityCache.mu.Unlock()
-		return v
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	capabilityCache.mu.Unlock()
 	provider := workerCapabilityProvider.Load()
-	if provider == nil {
-		if SandboxRequired() {
-			return UnknownCapabilityView("worker capability probe is not wired in sandbox mode")
-		}
-		return probeLocalCapabilities(ctx)
+	if provider == nil && SandboxRequired() {
+		return UnknownCapabilityView("worker capability probe is not wired in sandbox mode")
 	}
-	pctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	caps, err := (*provider)(pctx)
-	var view CapabilityView
-	if err != nil {
-		view = UnknownCapabilityView("worker capability probe failed: " + err.Error())
-	} else {
-		view = CapabilityViewFromSandbox(caps)
-		if !view.Known {
-			view.Reason = caps.Error
-		}
+	key := capabilityLookupKey(provider)
+	hint := workerImageHint()
+	if cached, ok := capabilityCacheGet(key, hint); ok {
+		return cached
 	}
-	capabilityCache.mu.Lock()
-	capabilityCache.view = view
-	capabilityCache.at = time.Now()
-	capabilityCache.mu.Unlock()
-	return view
+	v, _, _ := capabilityProbeGroup.Do(key, func() (any, error) {
+		// Another goroutine may have finished between the first check and the
+		// singleflight entry.
+		if cached, ok := capabilityCacheGet(key, hint); ok {
+			return cached, nil
+		}
+		if provider == nil {
+			view := probeLocalCapabilities(ctx)
+			capabilityCacheSet(key, view)
+			return view, nil
+		}
+		pctx, cancel := context.WithTimeout(ctx, capabilityProbeTimeout)
+		defer cancel()
+		caps, err := (*provider)(pctx)
+		var view CapabilityView
+		if err != nil {
+			view = UnknownCapabilityView("worker capability probe failed: " + err.Error())
+		} else {
+			view = CapabilityViewFromSandbox(caps)
+			if !view.Known {
+				view.Reason = caps.Error
+			}
+		}
+		capabilityCacheSet(key, view)
+		return view, nil
+	})
+	return v.(CapabilityView)
 }
 
 // probeLocalCapabilities is the non-sandbox fallback: the panel host is the
 // worker host in local development, so inspect it directly instead of pretending
 // all requirements are satisfied.
 func probeLocalCapabilities(ctx context.Context) CapabilityView {
-	caps := CapabilityView{Known: true, Commands: map[string]bool{}, Paths: map[string]bool{}, Env: map[string]bool{}, Details: map[string]string{}, Source: "local-probe"}
-	cmds := []string{"bash", "sh", "curl", "wget", "git", "python3", "jq", "openssl", "nc", "ncat", "nmap", "sshpass", "ssh", "proxychains4", "httpx", "nuclei", "ffuf", "subfinder", "katana", "dnsx", "naabu", "sqlmap", "nikto", "whatweb", "wafw00f", "dalfox", "node", "npm", "tmux", "file", "perl", "dig", "unzip"}
-	for _, name := range cmds {
+	caps := CapabilityView{
+		Known: true, Commands: map[string]bool{}, Paths: map[string]bool{}, Env: map[string]bool{},
+		Details: map[string]string{}, ProbedCommands: map[string]bool{}, ProbedPaths: map[string]bool{},
+		Source: "local-probe",
+	}
+	for _, name := range sandbox.ProbeCommands() {
+		caps.ProbedCommands[name] = true
 		if _, err := exec.LookPath(name); err != nil {
 			continue
 		}
@@ -212,13 +359,17 @@ func probeLocalCapabilities(ctx context.Context) CapabilityView {
 		case "nuclei":
 			out, err := exec.CommandContext(ctx, "nuclei", "-version").CombinedOutput()
 			ok = err == nil && len(strings.TrimSpace(string(out))) > 0 && pathReadable("/opt/nuclei-templates")
+		case "playwright-cli":
+			out, err := exec.CommandContext(ctx, "playwright-cli", "--version").CombinedOutput()
+			ok = err == nil && strings.TrimSpace(string(out)) != ""
 		}
 		if ok {
 			caps.Commands[name] = true
 		}
 	}
-	for _, p := range []string{"/app/skills", "/app/skills/api-recon/scripts/harvest_static.py", "/app/skills/api-recon/wordlists/api.txt", "/app/skills/js-reverse/scripts/js-automation", "/opt/wordlists", "/opt/wordlists/api.txt", "/opt/nuclei-templates", "/workspace"} {
+	for _, p := range sandbox.ProbePaths() {
 		caps.Paths[p] = pathReadable(p)
+		caps.ProbedPaths[p] = true
 	}
 	for _, n := range []string{"WORDLISTS_DIR", "FFUF_WORDLISTS_DIR", "NUCLEI_TEMPLATES_DIR", "DISABLE_NUCLEI_TEMPLATES_PUBLIC_DOWNLOAD", "NUCLEI_DISABLE_UPDATE_CHECK"} {
 		caps.Env[n] = strings.TrimSpace(os.Getenv(n)) != ""
@@ -246,12 +397,20 @@ func applyCommandOverride(base CapabilityView) CapabilityView {
 	}
 	out := base
 	out.Commands = map[string]bool{}
-	out.Known = true
+	out.ProbedCommands = map[string]bool{}
 	out.Source = "env:ARTEX_WORKER_COMMANDS"
+	if base.Source != "" && base.Source != "unknown" {
+		out.Source += "+" + base.Source
+	}
+	// The override only supplies command facts. It does not make paths or MCPs
+	// known: an unknown base stays unknown, so a skill that requires a path/MCP
+	// remains filtered until a real probe supplies those facts.
+	out.Known = base.Known
 	for _, name := range strings.Split(raw, ",") {
 		name = strings.TrimSpace(name)
 		if name != "" {
 			out.Commands[name] = true
+			out.ProbedCommands[name] = true
 		}
 	}
 	if base.Known {
@@ -293,61 +452,84 @@ type SkillModeRequirement struct {
 // SkillEvaluation is the shared preflight result used by the router, the Skill
 // tool and the worker prompt.
 type SkillEvaluation struct {
-	OK      bool
-	Missing []string
-	Notes   []string
-	Mode    string
+	OK         bool
+	Missing    []string
+	Unverified []string
+	Notes      []string
+	Mode       string
 }
 
 // EvaluateSkill checks a skill against one capability set. requestText selects a
-// conditional mode and is also what the Skill tool receives in args.
+// conditional mode and is also what the Skill tool receives in args. Missing
+// means "the probe confirmed this is absent"; Unverified means "the probe never
+// covered this requirement". Both fail closed, but the gate/prompt can tell the
+// model which kind of gap it is looking at.
 func EvaluateSkill(m SkillMeta, caps CapabilityView, requestText string) SkillEvaluation {
 	ev := SkillEvaluation{OK: true}
 	if !m.hasRequirements() {
 		return ev
 	}
-	if !caps.Known {
-		ev.OK = false
-		ev.Missing = append(ev.Missing, "worker capabilities unknown (probe failed: "+firstNonEmpty(caps.Reason, "no probe")+")")
-		return ev
-	}
-	missing := checkRequirements(caps, m.RequiresCommands, m.RequiresPaths, m.RequiresMCPs, m.RequiresTools)
+	missing, unverified := checkRequirementsDetailed(caps, m.RequiresCommands, m.RequiresPaths, m.RequiresMCPs, m.RequiresTools)
+	ev.Missing = append(ev.Missing, missing...)
+	ev.Unverified = append(ev.Unverified, unverified...)
 	if len(m.Modes) > 0 {
 		matched := matchingSkillModes(m.Modes, requestText)
 		if len(matched) > 0 {
-			requiredMissing := false
+			usableMode := ""
+			var missingModes []string
+			var unverifiedModes []string
+			var optionalNotes []string
 			for _, mode := range matched {
-				mm := checkRequirements(caps, mode.RequiresCommands, mode.RequiresPaths, mode.RequiresMCPs, nil)
-				if len(mm) == 0 {
-					ev.Mode = mode.Name
-					break
-				}
-				if mode.Optional {
-					ev.Notes = append(ev.Notes, "mode "+mode.Name+" unavailable: "+strings.Join(mm, ", ")+"; continuing with the default procedure")
+				mm, mu := checkRequirementsDetailed(caps, mode.RequiresCommands, mode.RequiresPaths, mode.RequiresMCPs, nil)
+				detail := strings.Join(append(append([]string{}, mm...), mu...), ", ")
+				if len(mm) == 0 && len(mu) == 0 {
+					if usableMode == "" {
+						usableMode = mode.Name
+					}
 					continue
 				}
-				ev.Missing = append(ev.Missing, "mode "+mode.Name+": "+strings.Join(mm, ", "))
-				requiredMissing = true
+				if mode.Optional {
+					optionalNotes = append(optionalNotes, "mode "+mode.Name+" unavailable: "+detail+"; continuing with the default procedure")
+					continue
+				}
+				if len(mm) > 0 {
+					missingModes = append(missingModes, "mode "+mode.Name+": "+detail)
+				} else {
+					unverifiedModes = append(unverifiedModes, "mode "+mode.Name+": "+detail)
+				}
 			}
-			if requiredMissing && ev.Mode == "" {
+			ev.Mode = usableMode
+			ev.Notes = append(ev.Notes, optionalNotes...)
+			// A required mode that is missing must stay visible even when another
+			// matched mode is usable. Do not let the successful branch swallow it.
+			for _, note := range missingModes {
+				ev.Notes = append(ev.Notes, "required "+note)
+			}
+			for _, note := range unverifiedModes {
+				ev.Notes = append(ev.Notes, "required "+note+" (probe has no coverage)")
+			}
+			// All matched modes optional and unavailable => the base/default
+			// procedure remains usable. Only a required mode is blocking.
+			if usableMode == "" && (len(missingModes) > 0 || len(unverifiedModes) > 0) {
 				ev.OK = false
-				return ev
+				ev.Missing = append(ev.Missing, missingModes...)
+				ev.Unverified = append(ev.Unverified, unverifiedModes...)
 			}
 		} else {
 			// No explicit mode requested: the skill default (source/static) mode
-			// is usable when the base requirements pass; unavailable optional
-			// modes are reported as notes so the model does not enter them.
+			// is usable when the base requirements pass; unavailable modes are
+			// reported as notes so the model does not enter them.
 			for _, mode := range m.Modes {
-				mm := checkRequirements(caps, mode.RequiresCommands, mode.RequiresPaths, mode.RequiresMCPs, nil)
-				if len(mm) > 0 {
-					ev.Notes = append(ev.Notes, "mode "+mode.Name+" unavailable: "+strings.Join(mm, ", "))
+				mm, mu := checkRequirementsDetailed(caps, mode.RequiresCommands, mode.RequiresPaths, mode.RequiresMCPs, nil)
+				detail := strings.Join(append(append([]string{}, mm...), mu...), ", ")
+				if detail != "" {
+					ev.Notes = append(ev.Notes, "mode "+mode.Name+" unavailable: "+detail)
 				}
 			}
 		}
 	}
-	if len(missing) > 0 {
+	if len(ev.Missing) > 0 || len(ev.Unverified) > 0 {
 		ev.OK = false
-		ev.Missing = append(ev.Missing, missing...)
 	}
 	return ev
 }
@@ -365,32 +547,101 @@ func (m SkillMeta) hasRequirements() bool {
 }
 
 func checkRequirements(caps CapabilityView, commands, paths, mcps, tools []string) []string {
-	var missing []string
+	missing, unverified := checkRequirementsDetailed(caps, commands, paths, mcps, tools)
+	return append(missing, unverified...)
+}
+
+func checkRequirementsDetailed(caps CapabilityView, commands, paths, mcps, tools []string) (missing, unverified []string) {
+	commandKnown := caps.Known || len(caps.ProbedCommands) > 0 || len(caps.Commands) > 0
 	for _, c := range commands {
 		c = strings.TrimSpace(c)
-		if c != "" && !caps.Commands[c] {
+		if c == "" || caps.Commands[c] {
+			continue
+		}
+		if caps.ProbedCommands[c] || commandKnown {
 			missing = append(missing, "command "+c)
+		} else {
+			unverified = append(unverified, "command "+c)
 		}
 	}
+	pathKnown := caps.Known || len(caps.ProbedPaths) > 0 || len(caps.Paths) > 0
 	for _, p := range paths {
 		p = strings.TrimSpace(p)
-		if p != "" && !caps.Paths[p] {
+		if p == "" {
+			continue
+		}
+		ok, covered := capabilityPathState(caps, p)
+		if ok {
+			continue
+		}
+		if covered || pathKnown {
 			missing = append(missing, "path "+p)
+		} else {
+			unverified = append(unverified, "path "+p)
 		}
 	}
+	mcpKnown := caps.Known || len(caps.MCPs) > 0
 	for _, mcp := range mcps {
 		mcp = strings.TrimSpace(mcp)
-		if mcp != "" && !capabilityMCPAvailable(caps, mcp) {
+		if mcp == "" || capabilityMCPAvailable(caps, mcp) {
+			continue
+		}
+		if mcpKnown {
 			missing = append(missing, "mcp "+mcp)
+		} else {
+			unverified = append(unverified, "mcp "+mcp)
 		}
 	}
+	toolKnown := caps.Known || len(caps.NativeTools) > 0
 	for _, tool := range tools {
 		tool = strings.TrimSpace(tool)
-		if tool != "" && !caps.NativeTools[tool] {
+		if tool == "" || caps.NativeTools[tool] {
+			continue
+		}
+		if toolKnown {
 			missing = append(missing, "tool "+tool)
+		} else {
+			unverified = append(unverified, "tool "+tool)
 		}
 	}
-	return missing
+	return missing, unverified
+}
+
+// capabilityPathState answers "is this path available?" and "did the probe
+// actually cover it?". A readable /app/skills parent is enough for a skill file
+// beneath it (the worker image exposes the whole tree), while an explicitly
+// probed path or parent gives a definitive negative.
+func capabilityPathState(caps CapabilityView, p string) (available, covered bool) {
+	p = path.Clean(strings.TrimSpace(p))
+	if p == "." || p == "/" {
+		return false, false
+	}
+	if caps.Paths[p] {
+		return true, true
+	}
+	for parent, ok := range caps.Paths {
+		if ok && workerPathUnder(parent, p) {
+			return true, true
+		}
+	}
+	if caps.ProbedPaths[p] {
+		return false, true
+	}
+	for parent, ok := range caps.ProbedPaths {
+		if !ok && workerPathUnder(parent, p) {
+			return false, true
+		}
+	}
+	return false, caps.Known || len(caps.ProbedPaths) > 0 || len(caps.Paths) > 0
+}
+
+func workerPathUnder(parent, target string) bool {
+	parent = path.Clean(strings.TrimSpace(parent))
+	target = path.Clean(strings.TrimSpace(target))
+	if parent == "." || parent == "/" || parent == "" || target == "" {
+		return false
+	}
+	return target == parent || strings.HasPrefix(target, parent+"/")
 }
 
 func capabilityMCPAvailable(caps CapabilityView, name string) bool {
@@ -434,47 +685,193 @@ func firstNonEmpty(vals ...string) string {
 
 // WorkerCapabilityPrompt is the code-owned prompt block. It tells the model what
 // the actual worker has instead of letting a stale template claim tools or paths.
-func WorkerCapabilityPrompt(caps CapabilityView) string {
+// metas are the visible skills; the missing list is generated from THEIR declared
+// requirements, not from a hard-coded tool list.
+func WorkerCapabilityPrompt(caps CapabilityView, skillMetaSets ...[]SkillMeta) string {
+	var metas []SkillMeta
+	if len(skillMetaSets) > 0 {
+		metas = skillMetaSets[0]
+	}
 	var b strings.Builder
-	b.WriteString("\n\n[Runtime worker capabilities — probed from the actual worker image; this block overrides any tool or path claim above]\n")
-	if !caps.Known {
+	b.WriteString("\n\n[Runtime worker capabilities — runtime capability facts take precedence over any skill body, plan, or template (运行期能力事实优先于任何技能正文、计划和模板)]\n")
+	hasFacts := caps.Known || len(caps.Commands) > 0 || len(caps.Paths) > 0 || len(caps.ProbedCommands) > 0 || len(caps.ProbedPaths) > 0
+	if !hasFacts {
 		b.WriteString("Capability probe unavailable: treat every command/path/skill prerequisite as UNKNOWN and do not claim a scan ran. Use only tools that fail loudly, and record a capability gap with needs_follow_up.\n")
 		if caps.Reason != "" {
 			fmt.Fprintf(&b, "Reason: %s\n", caps.Reason)
 		}
 		return b.String()
 	}
-	if len(caps.Commands) > 0 {
-		fmt.Fprintf(&b, "Available commands: %s", strings.Join(sortedTrueKeys(caps.Commands), ", "))
+	if strings.Contains(caps.Source, "ARTEX_WORKER_COMMANDS") {
+		b.WriteString("Command availability source: ARTEX_WORKER_COMMANDS override (explicit operator/test injection), NOT an image probe. Path and MCP facts, where shown, come from the recorded probe; where absent they remain unknown.\n")
+	} else if caps.Source != "" {
+		fmt.Fprintf(&b, "Capability source: %s", caps.Source)
+		if caps.ImageDigest != "" {
+			fmt.Fprintf(&b, " image=%s", caps.ImageDigest)
+		} else if caps.ImageID != "" {
+			fmt.Fprintf(&b, " image_id=%s", caps.ImageID)
+		}
 		b.WriteString("\n")
+	}
+	if caps.Reason != "" && !caps.Known {
+		fmt.Fprintf(&b, "Capability probe note: %s\n", caps.Reason)
+	}
+	if len(caps.Commands) > 0 {
+		fmt.Fprintf(&b, "Available commands: %s\n", strings.Join(sortedTrueKeys(caps.Commands), ", "))
+	} else if len(caps.ProbedCommands) > 0 {
+		b.WriteString("Available commands: none detected by the probe\n")
+	}
+	if gaps := declaredCapabilityGaps(caps, metas); len(gaps) > 0 {
+		fmt.Fprintf(&b, "Missing or unverified skill prerequisites: %s\n", strings.Join(gaps, ", "))
+		b.WriteString("A prerequisite marked (not covered by probe) is not a confirmed absence, but it is not usable as a capability fact. Every skill-body reference to a missing or unprobed tool/path must be recorded as needs_follow_up; never fabricate its output.\n")
+	}
+	wordlists := readableWordlists(caps)
+	if len(wordlists) > 0 {
+		fmt.Fprintf(&b, "Readable wordlists: %s\n", strings.Join(wordlists, ", "))
 	} else {
-		b.WriteString("Available commands: none detected\n")
-	}
-	missing := []string{}
-	for _, name := range []string{"nmap", "nuclei", "sqlmap", "ffuf", "httpx", "subfinder", "katana", "dalfox", "whatweb", "wafw00f", "nikto", "node"} {
-		if !caps.Commands[name] {
-			missing = append(missing, name)
-		}
-	}
-	if len(missing) > 0 {
-		fmt.Fprintf(&b, "Missing/ unusable tools: %s — do not invoke them and do not pretend their output exists.\n", strings.Join(missing, ", "))
-	}
-	wordlist := ""
-	for _, p := range []string{"/opt/wordlists/api.txt", "/app/skills/api-recon/wordlists/api.txt"} {
-		if caps.Paths[p] {
-			wordlist = p
-			break
-		}
-	}
-	if wordlist != "" {
-		fmt.Fprintf(&b, "Bundled wordlist readable: %s\n", wordlist)
-	} else {
-		b.WriteString("Bundled wordlist: NOT available in this worker. Do not call wordlist_run with /opt/wordlists/api.txt; use native enumeration or record a capability gap with needs_follow_up.\n")
+		b.WriteString("Bundled wordlist: none of the known wordlists (api/common/params/subdomains) is confirmed readable. Do not call wordlist_run with a guessed path; use native enumeration or record a capability gap with needs_follow_up.\n")
 	}
 	if caps.Paths["/opt/nuclei-templates"] {
 		b.WriteString("Nuclei templates readable: /opt/nuclei-templates\n")
 	}
+	b.WriteString("If a skill body names a tool/path that is not listed as available, do not pretend it ran; record needs_follow_up and use a confirmed capability or stop.\n")
 	return b.String()
+}
+
+func readableWordlists(caps CapabilityView) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(p string) {
+		if p == "" || seen[p] {
+			return
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	for _, p := range []string{
+		"/opt/wordlists/api.txt", "/opt/wordlists/common.txt",
+		"/opt/wordlists/params.txt", "/opt/wordlists/subdomains.txt",
+		"/app/skills/api-recon/wordlists/api.txt",
+	} {
+		if caps.Paths[p] {
+			add(p)
+		}
+	}
+	// Also accept any other readable .txt whose path is inside a wordlists/
+	// directory. This mirrors the glob-like behavior of real deployments where
+	// operators add custom wordlists under /opt/wordlists.
+	var extra []string
+	for p, ok := range caps.Paths {
+		if ok && strings.Contains(p, "/wordlists/") && strings.HasSuffix(strings.ToLower(p), ".txt") {
+			extra = append(extra, p)
+		}
+	}
+	sortStrings(extra)
+	for _, p := range extra {
+		add(p)
+	}
+	if len(out) == 0 && caps.Paths["/opt/wordlists"] {
+		add("/opt/wordlists (directory readable; exact file list not probed)")
+	}
+	return out
+}
+
+func declaredCapabilityGaps(caps CapabilityView, metas []SkillMeta) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(kind, name string) {
+		if name == "" {
+			return
+		}
+		key := kind + "\x00" + name
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		switch kind {
+		case "command":
+			if caps.Commands[name] {
+				return
+			}
+			if caps.ProbedCommands[name] || caps.Known {
+				out = append(out, "command "+name+" (confirmed missing)")
+			} else {
+				out = append(out, "command "+name+" (not covered by probe)")
+			}
+		case "path":
+			ok, covered := capabilityPathState(caps, name)
+			if ok {
+				return
+			}
+			if covered || caps.Known || len(caps.Paths) > 0 || len(caps.ProbedPaths) > 0 {
+				out = append(out, "path "+name+" (confirmed missing)")
+			} else {
+				out = append(out, "path "+name+" (not covered by probe)")
+			}
+		case "mcp":
+			if capabilityMCPAvailable(caps, name) {
+				return
+			}
+			if caps.Known || len(caps.MCPs) > 0 {
+				out = append(out, "mcp "+name+" (confirmed missing)")
+			} else {
+				out = append(out, "mcp "+name+" (not covered by probe)")
+			}
+		case "tool":
+			if caps.NativeTools[name] {
+				return
+			}
+			if caps.Known || len(caps.NativeTools) > 0 {
+				out = append(out, "tool "+name+" (confirmed missing)")
+			} else {
+				out = append(out, "tool "+name+" (not covered by probe)")
+			}
+		}
+	}
+	for _, m := range metas {
+		for _, c := range m.RequiresCommands {
+			add("command", strings.TrimSpace(c))
+		}
+		for _, p := range m.RequiresPaths {
+			add("path", strings.TrimSpace(p))
+		}
+		for _, mcp := range m.RequiresMCPs {
+			add("mcp", strings.TrimSpace(mcp))
+		}
+		for _, tool := range m.RequiresTools {
+			add("tool", strings.TrimSpace(tool))
+		}
+		for _, mode := range m.Modes {
+			for _, c := range mode.RequiresCommands {
+				add("command", strings.TrimSpace(c))
+			}
+			for _, p := range mode.RequiresPaths {
+				add("path", strings.TrimSpace(p))
+			}
+			for _, mcp := range mode.RequiresMCPs {
+				add("mcp", strings.TrimSpace(mcp))
+			}
+		}
+	}
+	// If no skill metadata was supplied, still surface functional-probe misses
+	// that carry a concrete detail (nmap wrapper, nuclei templates, ...).
+	if len(metas) == 0 {
+		for _, name := range sortedStringKeys(caps.Details) {
+			if strings.HasPrefix(name, "missing:") {
+				add("command", strings.TrimPrefix(name, "missing:"))
+			}
+		}
+	}
+	return out
+}
+
+func sortedStringKeys(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sortStrings(out)
+	return out
 }
 
 func sortedTrueKeys(m map[string]bool) []string {

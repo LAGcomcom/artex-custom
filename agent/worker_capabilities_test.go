@@ -3,9 +3,11 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
+	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -141,6 +143,183 @@ func TestEvaluateSkillOptionalModeFallsBack(t *testing.T) {
 	}
 	if len(ev.Notes) == 0 || !strings.Contains(strings.Join(ev.Notes, ";"), "depth") {
 		t.Fatalf("optional mode gap should be reported as a note: %+v", ev)
+	}
+}
+
+func TestEvaluateSkillKeepsMissingRequiredModeVisibleWhenAnotherModeWorks(t *testing.T) {
+	meta := SkillMeta{
+		Name: "dual-mode",
+		Modes: []SkillModeRequirement{
+			{Name: "jar", Keywords: []string{"jar"}, RequiresCommands: []string{"java"}},
+			{Name: "source", Keywords: []string{"source"}, RequiresCommands: []string{"python3"}},
+		},
+	}
+	caps := CapabilityView{Known: true, Commands: map[string]bool{"python3": true}, Paths: map[string]bool{}, MCPs: map[string]bool{}}
+	ev := EvaluateSkill(meta, caps, "audit this source and jar; use source mode")
+	if !ev.OK || ev.Mode != "source" {
+		t.Fatalf("source mode should be usable: %+v", ev)
+	}
+	if !strings.Contains(strings.Join(ev.Notes, ";"), "jar") {
+		t.Fatalf("the missing required jar mode must remain visible in notes: %+v", ev)
+	}
+}
+
+func TestWorkerCapabilityPromptListsDeclaredSkillGaps(t *testing.T) {
+	caps := CapabilityView{
+		Known:          true,
+		Commands:       map[string]bool{"python3": true},
+		Paths:          map[string]bool{},
+		MCPs:           map[string]bool{},
+		NativeTools:    map[string]bool{},
+		ProbedCommands: map[string]bool{"playwright-cli": true},
+		ProbedPaths:    map[string]bool{},
+		Source:         "probe",
+	}
+	prompt := WorkerCapabilityPrompt(caps, []SkillMeta{{Name: "playwright-cli", RequiresCommands: []string{"playwright-cli", "node"}}})
+	if !strings.Contains(prompt, "playwright-cli") || !strings.Contains(prompt, "node") {
+		t.Fatalf("prompt did not derive declared command gaps: %s", prompt)
+	}
+	if strings.Contains(prompt, "nuclei") {
+		t.Fatalf("prompt still emits a fixed unrelated tool list: %s", prompt)
+	}
+}
+
+func TestCapabilityCacheDoesNotCacheFailures(t *testing.T) {
+	defer SetWorkerCapabilityProvider(nil)
+	calls := 0
+	SetWorkerCapabilityProvider(func(context.Context) (sandbox.WorkerCapabilities, error) {
+		calls++
+		return sandbox.UnknownCapabilities("cold start failed"), nil
+	})
+	_ = ResolveWorkerCapabilities(context.Background())
+	_ = ResolveWorkerCapabilities(context.Background())
+	if calls != 2 {
+		t.Fatalf("failed probe was cached; calls=%d, want 2", calls)
+	}
+}
+
+func TestCapabilityCacheSeparatesImageHints(t *testing.T) {
+	defer SetWorkerCapabilityProvider(nil)
+	t.Setenv("ARTEX_WORKER_IMAGE_DIGEST", "sha256:first")
+	SetWorkerCapabilityProvider(func(context.Context) (sandbox.WorkerCapabilities, error) {
+		return sandbox.WorkerCapabilities{Known: true, ImageID: "id-" + strings.TrimPrefix(strings.TrimSpace(getenvForTest("ARTEX_WORKER_IMAGE_DIGEST")), "sha256:"), Commands: map[string]bool{}, Paths: map[string]bool{}}, nil
+	})
+	first := ResolveWorkerCapabilities(context.Background())
+	t.Setenv("ARTEX_WORKER_IMAGE_DIGEST", "sha256:second")
+	second := ResolveWorkerCapabilities(context.Background())
+	if first.ImageID == second.ImageID {
+		t.Fatalf("different image hints shared a cache entry: first=%q second=%q", first.ImageID, second.ImageID)
+	}
+}
+
+func getenvForTest(key string) string { return os.Getenv(key) }
+
+func TestGateSkillToolMergesGateMCPWithRunCommands(t *testing.T) {
+	inner := actool.Build(actool.Spec{
+		Name:   "Skill",
+		Schema: map[string]any{"type": "object"},
+		Run: func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
+			return actool.Text("JAVA SKILL BODY"), nil
+		},
+	})
+	meta := SkillMeta{
+		Name:             "java-auth-audit",
+		RequiresCommands: []string{"python3", "curl"},
+		Modes: []SkillModeRequirement{{
+			Name:         "jar",
+			Keywords:     []string{"jar", "decompile"},
+			RequiresMCPs: []string{"java-decompile-mcp"},
+		}},
+	}
+	gateCaps := CapabilityView{
+		Known:       true,
+		Commands:    map[string]bool{"python3": true, "curl": true},
+		Paths:       map[string]bool{},
+		MCPs:        map[string]bool{"java-decompile-mcp": true},
+		NativeTools: map[string]bool{},
+	}
+	live := CapabilityView{
+		Known:       true,
+		Commands:    map[string]bool{"python3": true, "curl": true},
+		Paths:       map[string]bool{},
+		MCPs:        map[string]bool{}, // worker probe does not carry host MCP names
+		NativeTools: map[string]bool{},
+	}
+	gate := GateSkillTool(inner, []SkillMeta{meta}, gateCaps)
+	ctx := WithWorkerCapabilities(context.Background(), live)
+	res, err := gate.Call(ctx, json.RawMessage(`{"name":"java-auth-audit","args":"decompile this app.jar"}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IsError || !strings.Contains(res.Flatten(), "JAVA SKILL BODY") {
+		t.Fatalf("MCP from gate must survive the live capability merge: %s", res.Flatten())
+	}
+}
+
+func TestGateSkillToolUsesRunCommandsAndStillFailsOnMissing(t *testing.T) {
+	inner := actool.Build(actool.Spec{
+		Name:   "Skill",
+		Schema: map[string]any{"type": "object"},
+		Run: func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
+			return actool.Text("SHOULD NOT LEAK"), nil
+		},
+	})
+	meta := SkillMeta{
+		Name:             "java-auth-audit",
+		RequiresCommands: []string{"python3", "curl"},
+		Modes: []SkillModeRequirement{{
+			Name:         "jar",
+			Keywords:     []string{"jar"},
+			RequiresMCPs: []string{"java-decompile-mcp"},
+		}},
+	}
+	// Gate knows the MCP but not the run's commands. The run knows commands but
+	// not the MCP. Neither side alone is complete; the merge must still reject.
+	gateCaps := CapabilityView{
+		Known:       true,
+		Commands:    map[string]bool{},
+		Paths:       map[string]bool{},
+		MCPs:        map[string]bool{"java-decompile-mcp": true},
+		NativeTools: map[string]bool{},
+	}
+	live := CapabilityView{
+		Known:       true,
+		Commands:    map[string]bool{"python3": true}, // curl deliberately absent on this run
+		Paths:       map[string]bool{},
+		MCPs:        map[string]bool{},
+		NativeTools: map[string]bool{},
+	}
+	gate := GateSkillTool(inner, []SkillMeta{meta}, gateCaps)
+	res, err := gate.Call(WithWorkerCapabilities(context.Background(), live), json.RawMessage(`{"name":"java-auth-audit","args":"decompile app.jar"}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError || strings.Contains(res.Flatten(), "SHOULD NOT LEAK") {
+		t.Fatalf("a missing command must still block before body injection: %s", res.Flatten())
+	}
+	if !strings.Contains(res.Flatten(), "curl") {
+		t.Fatalf("the error must name the run-side missing command: %s", res.Flatten())
+	}
+}
+
+func TestGateSkillToolMergesNativeTools(t *testing.T) {
+	inner := actool.Build(actool.Spec{
+		Name:   "Skill",
+		Schema: map[string]any{"type": "object"},
+		Run: func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
+			return actool.Text("TOOL SKILL BODY"), nil
+		},
+	})
+	meta := SkillMeta{Name: "read-skill", RequiresTools: []string{"read"}}
+	gateCaps := CapabilityView{Known: true, Commands: map[string]bool{}, Paths: map[string]bool{}, MCPs: map[string]bool{}, NativeTools: map[string]bool{}}
+	live := CapabilityView{Known: true, Commands: map[string]bool{}, Paths: map[string]bool{}, MCPs: map[string]bool{}, NativeTools: map[string]bool{"read": true}}
+	gate := GateSkillTool(inner, []SkillMeta{meta}, gateCaps)
+	res, err := gate.Call(WithWorkerCapabilities(context.Background(), live), json.RawMessage(`{"name":"read-skill"}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IsError || !strings.Contains(res.Flatten(), "TOOL SKILL BODY") {
+		t.Fatalf("requires_tools must see the merged native tools: %s", res.Flatten())
 	}
 }
 

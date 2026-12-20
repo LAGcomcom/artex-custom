@@ -2444,18 +2444,25 @@ func schemeForPort(p int) string {
 	return "http"
 }
 
-// llmHost returns the host of the configured LLM endpoint (to keep it out of scope).
-func (s *Server) llmHost() string {
+// llmTarget returns the host and port of the configured LLM endpoint (to keep
+// it out of scope). The port matters: a local LLM gateway and a local test
+// target often share 127.0.0.1, and only the exact endpoint is the gateway.
+func (s *Server) llmTarget() (string, int) {
 	s.cfgMu.Lock()
 	base := s.llmCfg.BaseURL
 	s.cfgMu.Unlock()
 	if base == "" {
-		return ""
+		return "", 0
 	}
-	if u, err := url.Parse(base); err == nil {
-		return strings.ToLower(u.Hostname())
+	u, err := url.Parse(base)
+	if err != nil || u.Hostname() == "" {
+		return "", 0
 	}
-	return ""
+	port := defaultPort(u.Scheme)
+	if ps := u.Port(); ps != "" {
+		port = portOr(ps, port)
+	}
+	return strings.ToLower(u.Hostname()), port
 }
 
 func (s *Server) seed(t *Task, text string) {
@@ -2483,9 +2490,10 @@ func (s *Server) seed(t *Task, text string) {
 		log.Printf("[seed] task %s: could not parse a target host/IP from %q; no site created (configure scope manually)", t.ID, text)
 		return
 	}
-	// P0-1 guard: never treat the configured LLM gateway as a target.
-	if gw := s.llmHost(); gw != "" && host == gw {
-		log.Printf("[seed] task %s: target %q is the LLM gateway; refusing it as a penetration-testing target", t.ID, host)
+	// P0-1 guard: never treat the configured LLM gateway as a target. Compare
+	// host AND port so a local target on another port is still testable.
+	if gwHost, gwPort := s.llmTarget(); gwHost != "" && strings.EqualFold(host, gwHost) && port == gwPort {
+		log.Printf("[seed] task %s: target %s:%d is the LLM gateway; refusing it as a penetration-testing target", t.ID, host, port)
 		return
 	}
 

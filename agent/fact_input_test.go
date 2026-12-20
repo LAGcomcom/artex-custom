@@ -391,6 +391,31 @@ func TestRecordFactSchemaIsFactsOnly(t *testing.T) {
 // A facts[] item without intent_id is linked to the intent the worker runs
 // (SetOwnerNode); a legacy top-level intent_id still wins; a planner ToolSet
 // (owner = the task root, not an intent) writes an unlinked fact.
+func TestFindingIntentAssetsFallback(t *testing.T) {
+	store := guardTaskStore(t)
+	running := addGuardNode(t, store, db.KindIntent, map[string]any{
+		"summary":   "test the login endpoint",
+		"asset_ids": []int64{7, 9},
+	}, "running")
+	other := addGuardNode(t, store, db.KindIntent, map[string]any{
+		"summary":   "other work",
+		"asset_ids": []int64{11},
+	}, "open")
+	tools := NewToolSet(store, "worker")
+	tools.SetOwnerNode(running)
+	if got := tools.intentAssetsForFinding(0); len(got) != 2 || got[0] != 7 || got[1] != 9 {
+		t.Fatalf("running intent assets = %v, want [7 9]", got)
+	}
+	if got := tools.intentAssetsForFinding(other); len(got) != 1 || got[0] != 11 {
+		t.Fatalf("explicit intent assets = %v, want [11]", got)
+	}
+	root := addGuardNode(t, store, db.KindFact, map[string]any{"summary": "root"}, "done")
+	tools.SetOwnerNode(root)
+	if got := tools.intentAssetsForFinding(0); len(got) != 0 {
+		t.Fatalf("non-intent owner inherited assets: %v", got)
+	}
+}
+
 func TestRecordFactDefaultsToRunningIntent(t *testing.T) {
 	store := guardTaskStore(t)
 	running := addGuardNode(t, store, db.KindIntent, map[string]any{"summary": "running intent"}, "running")

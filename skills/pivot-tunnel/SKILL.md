@@ -23,7 +23,8 @@ attack state so the planner and later workers reuse it instead of rebuilding it.
 - The pivot host is a production system: no port scanners across the whole new
   network from it. Targeted reachability checks only.
 - Close tunnels you are not using; a forgotten SOCKS proxy is an open door.
-- Record the pivot in task_pivots with its proxy URL (sealed), not only in a fact.
+- Record the pivot with the `pivot_add` tool (and read it back with
+  `pivot_list` / `pivot_get`), not only in a fact or free-form note.
 
 ## Checklist
 
@@ -41,27 +42,61 @@ From the foothold, list the interfaces and routes. A second NIC or a route to
 The worker root filesystem is read-only and `/etc/proxychains4.conf` does not
 exist for uid 10001. Keep every config in the task workspace instead:
 
-    ssh -D 1080 -N -f user@FOOTHOLD              # SOCKS5 listener on the foothold
-    ssh -L 8080:INTERNAL_HOST:80 user@FOOTHOLD    # local forward
-    ssh -R 9000:localhost:9000 user@FOOTHOLD      # reverse
+    ssh -D 127.0.0.1:1080 -N -f user@FOOTHOLD          # SOCKS5 listener on THIS worker, exits through FOOTHOLD
+    ssh -L 127.0.0.1:18080:INTERNAL_HOST:80 -N -f user@FOOTHOLD  # local forward; listener is on THIS worker
+    ssh -R 9000:localhost:9000 user@FOOTHOLD             # reverse
+    ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:18080:INTERNAL_HOST:80 user@FOOTHOLD
 
-If SSH itself must traverse an existing proxy, add an explicit ProxyCommand
-(for example `-o ProxyCommand='nc -X 5 -x 127.0.0.1:1080 %h %p'`); do not assume
-that `ssh` existing means a direct route exists.
+`ssh -D` and `ssh -L` bind on the machine where `ssh` runs (the worker), not on
+the foothold. If SSH itself must traverse an existing proxy, add an explicit
+ProxyCommand (for example `-o ProxyCommand='nc -X 5 -x 127.0.0.1:1080 %h %p'`);
+do not assume that `ssh` existing means a direct route exists.
 
-### 3. Proxychains (workspace config, never /etc)
+### 3. Proxychains and proxy-aware probes
+
+`proxychains4` works by preloading a library. The worker's `nmap` is a static
+wrapper that ignores `LD_PRELOAD` and reads only `ALL_PROXY`; therefore
+`proxychains4 nmap ...` does **not** send nmap through the SOCKS pivot. Use a
+local SSH forward and connect to the forwarded local port directly:
+
+    ssh -o ExitOnForwardFailure=yes -N -f -L 127.0.0.1:18080:INTERNAL_HOST:80 user@FOOTHOLD
+    curl --noproxy '*' --max-time 10 -sv http://127.0.0.1:18080/ -o /dev/null
+
+Or, for a proxy-aware probe, keep the proxy environment explicit and clear the
+ambient proxy variables so a global HTTP proxy cannot steal the request:
 
     PCONF="$PWD/.artex-proxychains.conf"
     printf 'strict_chain\nproxy_dns\n[ProxyList]\nsocks5 127.0.0.1 1080\n' > "$PCONF"
     test -r "$PCONF" && test -w "$PCONF"
-    proxychains4 -f "$PCONF" -q curl http://INTERNAL_HOST/
+    env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy \
+      proxychains4 -f "$PCONF" -q curl --noproxy '*' --max-time 10 -sv http://INTERNAL_HOST/ -o /dev/null
+
+For nmap through an SSH dynamic forward, the wrapper's supported path is its
+`ALL_PROXY` environment, not proxychains:
+
+    ALL_PROXY=socks5h://127.0.0.1:1080 nmap -sT -Pn -p 22,80,443 INTERNAL_HOST
 
 ### 4. Verify and record
 
-    proxychains4 -f "$PCONF" -q nmap -sT -Pn -p 22,80,443 INTERNAL_HOST
+A response from the target network is the proof. Capture the exact command and
+the response bytes/status before recording:
 
-The response through the proxy is the proof. Write task_pivot:
-from_host=FOOTHOLD, to_cidr=10.0.0.0/24, proto=socks5, proxy=socks5://127.0.0.1:1080.
+    curl --noproxy '*' --max-time 10 -sv http://127.0.0.1:18080/ -o /dev/null
+    ALL_PROXY=socks5h://127.0.0.1:1080 nmap -sT -Pn -p 22,80,443 INTERNAL_HOST
+
+If either command fails, the result is **inconclusive**: report the command,
+exit status, and error text. Do not call a tool failure a closed port, and do
+not call it proof that the network is unreachable.
+
+Once a real response exists, call the campaign tool:
+
+    pivot_add(from_host="FOOTHOLD", to_cidr="10.0.0.0/24", method="socks", proxy="socks5://127.0.0.1:1080", evidence_node_id=<fact-id>)
+    pivot_list()
+    pivot_get(pivot_id=<id>)
+
+The command-line names above are tool-call sketches; use the actual `pivot_add`,
+`pivot_list`, and `pivot_get` schemas exposed by the agent. `pivot_add` does not
+echo the proxy URL; `pivot_get` reads it when a later tool needs it.
 
 ## Evidence
 
@@ -74,3 +109,5 @@ response is not a pivot.
 - No second interface and no route: there is nothing to pivot to.
 - Tunnel dies repeatedly: check the SSH session and host keys; do not loop.
 - The new network is out of scope: stop and record the boundary.
+- The only result is a timeout, connection error, or tool failure: label it
+  **inconclusive**, not closed/unreachable.

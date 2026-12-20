@@ -2,10 +2,17 @@
 name: playwright-cli
 description: Automate browser interactions, test web pages and work with Playwright tests.
 phase: []
+requires_commands: [playwright-cli, node]
 
 ---
 
 # Browser Automation with playwright-cli
+
+> **Runtime guard:** this skill requires both `playwright-cli` and `node` in the
+> worker image. If the runtime capability block confirms either is missing (or
+> the probe has no coverage), do not run these commands; record
+> `needs_follow_up` or use the panel-hosted browser tool instead. Never pretend
+> a browser action ran.
 
 ## Quick start
 

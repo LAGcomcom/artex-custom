@@ -65,6 +65,10 @@ tested AS (
 // root_domain column equals it; an ip/cidr scope pulls in assets whose ip OR
 // IP-literal host falls inside the net. $1 is the task id. Agent/auto rows
 // (approved_by_operator=false) are coverage-only and never widen this read path.
+// Assets linked to the task through assets.task_ids are also members: they are
+// the task's own collected material (seeded target and worker inserts), and
+// without this arm list_assets sees nothing for a normally created task while
+// list_untested_assets still sees the same rows.
 // Unlike contextCoverageCTE it carries neither the fact-anchor union nor the
 // tested set — it is pure "in declared scope", independent of what has already
 // been touched. Used by the agent's list_assets so a query returns the task's
@@ -94,6 +98,10 @@ target AS (
        ))
   )
   JOIN context_tasks ctx ON ctx.task_id=ts.task_id
+  UNION
+  SELECT a.id
+  FROM assets a
+  JOIN context_tasks ctx ON ctx.task_id = ANY(a.task_ids)
 )`
 
 // ListTaskScopeWithSources returns the current task's scope followed by the

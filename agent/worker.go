@@ -592,14 +592,6 @@ func skillIntentText(intent *db.Node) string {
 // There is deliberately no static command table: the worker image is the source
 // of truth and ResolveWorkerCapabilities probes it per image digest. See
 // agent/worker_capabilities.go for the ARTEX_WORKER_COMMANDS override contract.
-func workerAvailableCommands() map[string]bool {
-	caps := ResolveWorkerCapabilities(context.Background())
-	if !caps.Known {
-		return nil
-	}
-	return caps.Commands
-}
-
 func workerToolNameSet(tools []actool.CoreTool) map[string]bool {
 	m := make(map[string]bool, len(tools))
 	for _, t := range tools {
@@ -788,7 +780,6 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		}
 	}
 	staticPart, dynamicTail := workerSystemParts(w.proxyAddr, w.proxyCACert, w.workDir, runDir)
-	dynamicTail += WorkerCapabilityPrompt(caps)
 	dynamicTail += frameLessonsBlock(w.lessonsBlock)
 	// Per-work prior art (package playbook), carried on the run's context so
 	// concurrent intents on one Worker each see their own block.
@@ -867,6 +858,13 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			dynamicTail += block
 		}
 	}
+	// The capability block MUST follow the skill block: a skill body may contain
+	// stale tool/path claims, and the code-owned runtime facts have the final say.
+	visibleSkillMetas := def.AllSkillMetas
+	if len(visibleSkillMetas) == 0 && def.SkillRouter != nil {
+		visibleSkillMetas = def.SkillRouter.Metas()
+	}
+	dynamicTail += WorkerCapabilityPrompt(caps, visibleSkillMetas)
 	if frontier := tsx.workerCoverageFrontierBlock(workerEnv); frontier != "" {
 		if strings.TrimSpace(overview) == "" {
 			overview = workerEnv.intro() + frontier

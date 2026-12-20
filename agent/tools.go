@@ -1955,7 +1955,7 @@ func (t *ToolSet) goalMet() actool.CoreTool {
 func (t *ToolSet) addFinding() actool.CoreTool {
 	return writeRawTool("report_finding", "Record a confirmed finding, with evidence providing verifiable proof such as command output and logs. In a task context, pass the current intent_id. The returned finding_id is the standalone finding record ID; finding_node_id is the exploration node ID (the first line keeps that node number). A finding without bound traffic stays recorded and visible, but cannot close a goal via prove_goal until verified traffic matching its asset host is bound (for non-HTTP goals, prove with an observed tool_output fact tied to a recorded tool_result or an operator_input fact backed by a recorded operator message).", obj(map[string]any{
 		"vulnclass": str("vulnerability class"), "name": str("concise vulnerability name/title"), "severity": str("critical|high|medium|low"), "summary": str("finding summary"),
-		"intent_id": idp("the current task's intent id"), "asset_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "affected asset ids"},
+		"intent_id": idp("the current task's intent id"), "asset_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "affected asset ids; when omitted, the running intent's asset_ids are inherited (pass explicit ids when the finding touches a different asset)"},
 		"evidence":         str("evidence/PoC text"),
 		"evidence_hint_id": idp("optional: the hint node ID in this task corresponding to this finding; automatically carries its structured traffic_refs; cannot reference an inherited hint or another finding's hint"),
 		"traffic_refs": map[string]any{"type": "array", "description": "optional; for HTTP/HTTPS findings, first search and verify entry by entry that the requests/responses actually support the finding's conclusion, then fill in real IDs in reproduction order. For TCP and other non-HTTP findings, or when nothing was captured or no exact record is found, omit or pass [] — it does not block reporting; explain why in evidence and provide other verifiable evidence. Don't guess IDs, infer association by domain/time, or re-probe just to pad the packet count. Roles: baseline = normal control / proof = vulnerability proof / verification = supplementary verification / supporting = auxiliary evidence.",
@@ -2016,6 +2016,9 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			}
 		}
 		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale}
+		if len(input.AssetIDs) == 0 {
+			input.AssetIDs = t.intentAssetsForFinding(input.IntentID)
+		}
 		// Advisory dedup (agent/triage.go): a decision model answers "same defect as
 		// an already registered finding?" in one small request instead of a
 		// main-model turn. A confident duplicate is not registered a second time —
@@ -2375,6 +2378,29 @@ func (t *ToolSet) runningIntent() int64 {
 		return 0
 	}
 	return node.ID
+}
+
+// intentAssetsForFinding resolves the asset ids a finding should inherit when
+// the caller omitted asset_ids: the explicit intent when one was passed, else
+// the intent this worker is running. This keeps report_finding from producing
+// a finding that cannot be matched to its asset host (and therefore cannot
+// close a goal) just because the model left an optional field out.
+func (t *ToolSet) intentAssetsForFinding(explicit int64) []int64 {
+	if t.ts == nil {
+		return nil
+	}
+	id := explicit
+	if id <= 0 {
+		id = t.runningIntent()
+	}
+	if id <= 0 {
+		return nil
+	}
+	node, err := t.ts.GetNode(id)
+	if err != nil || node == nil || node.Kind != db.KindIntent {
+		return nil
+	}
+	return intentAssetIDs(node)
 }
 
 func (t *ToolSet) recordFact() actool.CoreTool {

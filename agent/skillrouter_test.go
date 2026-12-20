@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func loadTestSkills(t *testing.T) []SkillMeta {
@@ -118,6 +119,20 @@ func TestRenderSkillBlockContainsBody(t *testing.T) {
 	}
 	if !strings.Contains(block, "[End skill block]") {
 		t.Fatalf("block not terminated")
+	}
+}
+
+func TestClipSkillBodyKeepsByteCapAndValidUTF8(t *testing.T) {
+	body := strings.Repeat("攻", skillRouterMaxBodyBytes) // 3 bytes per rune
+	got := clipSkillBody(body)
+	if len(got) > skillRouterMaxBodyBytes {
+		t.Fatalf("clipSkillBody returned %d bytes, cap %d", len(got), skillRouterMaxBodyBytes)
+	}
+	if !utf8.ValidString(got) {
+		t.Fatal("clipSkillBody split a UTF-8 code point")
+	}
+	if !strings.HasPrefix(body, got) {
+		t.Fatal("clipped body is not a prefix of the original")
 	}
 }
 

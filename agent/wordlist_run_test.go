@@ -22,6 +22,11 @@ func runWordlistArtifactForTest(t *testing.T, ts *ToolSet, target string, entrie
 	if runDir == "" {
 		t.Fatal("runWordlistArtifactForTest: no task workspace")
 	}
+	if ts.ownerNode <= 0 {
+		// record_coverage is worker-scoped; the manifest must cite a concrete
+		// intent so the verifier can reject cross-intent replay.
+		ts.SetOwnerNode(1)
+	}
 	if err := os.MkdirAll(runDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -111,6 +116,24 @@ func TestWordlistRunWritesVerifiableArtifact(t *testing.T) {
 	bad := DiscoveryWordlistRun{RunID: out.RunID, ArtifactPath: out.ArtifactPath, Wordlist: out.Wordlist, EntriesTested: out.EntriesTested + 1}
 	if err := ts.verifyWordlistRun(bad, srv.URL); err == nil {
 		t.Fatal("mismatched entries_tested should be rejected")
+	}
+}
+
+func TestWithinDirCanonicalizesSymlinkedRoot(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	if err := os.MkdirAll(filepath.Join(real, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks unavailable on this host: %v", err)
+	}
+	if !withinDir(link, filepath.Join(real, "sub", "missing.txt")) {
+		t.Fatal("a canonical target under a symlinked root must be inside the root")
+	}
+	if withinDir(link, filepath.Join(base, "outside.txt")) {
+		t.Fatal("a path outside the symlinked root must be rejected")
 	}
 }
 
