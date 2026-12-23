@@ -1182,6 +1182,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/skills", perm.Authenticated, s.fsListSkills)
 	s.handle(mux, "POST /api/skills", perm.Authenticated, s.fsCreateSkill)
 	s.handle(mux, "POST /api/skills/upload", perm.Authenticated, s.fsUploadSkill)
+	s.handle(mux, "GET /api/skills/manifest", perm.Authenticated, s.fsSkillManifest)
+	s.handle(mux, "POST /api/skills/verify", perm.Authenticated, s.fsVerifySkills)
 	s.handle(mux, "DELETE /api/skills/{name}", perm.Authenticated, s.fsDeleteSkill)
 	s.handle(mux, "GET /api/skills/missing", perm.Authenticated, s.fsMissingSkills)   // names of skills that were invoked but do not exist
 	s.handle(mux, "GET /api/skills/{name}/usage", perm.Authenticated, s.fsSkillUsage) // recent invocations of one skill
@@ -2513,6 +2515,14 @@ func (s *Server) seed(t *Task, text string) {
 		}
 		if rootID > 0 {
 			_ = as.SetTaskAssetSource(taskID, rootID, "task", "initialized from the task description or goal", nil)
+			// The initial target is the task's declared scope from the start. Without
+			// this row the sandboxed target fingerprint and the first worker command
+			// race the planner's scope approval and fail closed on a fresh task.
+			if net.ParseIP(host) != nil {
+				_ = as.AddAutoScope(taskID, "ip", "", "", host)
+			} else {
+				_ = as.AddAutoScope(taskID, "service", host, u, "")
+			}
 		}
 	}
 	// anchor the seeded assets to this task's begin root as lineage/provenance
@@ -3149,6 +3159,21 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, "bad status: "+*body.Status)
 			return
 		}
+		// "confirmed" certifies a real, reproducible vulnerability. It is gated on
+		// the machine-checked S1 receipt from update_finding_report: a written
+		// report plus verification_status=verified at poe_level>=3. A finding
+		// whose reporter never ran therefore cannot be confirmed from the UI.
+		if *body.Status == db.FindingConfirmed {
+			reason, err := s.findingConfirmationRefusalByID(id)
+			if err != nil {
+				writeErr(w, 500, err.Error())
+				return
+			}
+			if reason != "" {
+				writeErr(w, http.StatusConflict, "cannot mark confirmed: "+reason)
+				return
+			}
+		}
 		// Use the notifying variant: the status update and the "status-change push event" land in the same transaction,
 		// avoiding a window where the status changed but the push event was lost. Event-registration failure does not affect the status update,
 		// so it is only logged, not reported to the caller.
@@ -3256,6 +3281,30 @@ func (s *Server) bulkPatchFindingStatus(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, 400, "no finding ids")
 		return
 	}
+	// The confirmation gate applies per id: verified findings change, the rest
+	// are returned with the reason instead of failing the whole batch or
+	// silently pretending they were confirmed.
+	type bulkRefusal struct {
+		ID     int64  `json:"id"`
+		Reason string `json:"reason"`
+	}
+	refused := make([]bulkRefusal, 0)
+	if body.Status == db.FindingConfirmed {
+		allowed := make([]int64, 0, len(ids))
+		for _, id := range ids {
+			reason, err := s.findingConfirmationRefusalByID(id)
+			if err != nil {
+				writeErr(w, 500, err.Error())
+				return
+			}
+			if reason != "" {
+				refused = append(refused, bulkRefusal{ID: id, Reason: reason})
+				continue
+			}
+			allowed = append(allowed, id)
+		}
+		ids = allowed
+	}
 	results, err := s.m.pg.SetFindingStatusesWithNotify(r.Context(), ids, body.Status)
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -3270,7 +3319,7 @@ func (s *Server) bulkPatchFindingStatus(w http.ResponseWriter, r *http.Request) 
 			missing++
 		}
 	}
-	writeJSON(w, 200, map[string]any{"updated": updated, "missing": missing, "results": results})
+	writeJSON(w, 200, map[string]any{"updated": updated, "missing": missing, "refused": refused, "results": results})
 }
 
 // normalizeFindingIDs drops non-positive and duplicate ids, then caps the list.
@@ -4449,7 +4498,7 @@ func (s *Server) settingsPayload() map[string]any {
 	return map[string]any{
 		"traffic_capture":          s.m.TrafficEnabled(),
 		"traffic_retention_days":   trafficRetentionDays(s.m.pg),
-		"agent_traffic_binding":    s.m.pg.GetBool(settingAgentTrafficBinding, false),
+		"agent_traffic_binding":    s.m.pg.GetBool(settingAgentTrafficBinding, agentTrafficBindingDefault),
 		"triage_profile_id":        s.triageProfileID(),
 		"triage_min_confidence":    s.triageMinConfidence(),
 		"llm_record":               s.m.LLMRecordEnabled(),

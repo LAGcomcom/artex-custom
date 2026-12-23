@@ -307,7 +307,7 @@ type Manager struct {
 	mu          sync.RWMutex
 	tasks       map[string]*Task
 	active      string
-	trafficOn   bool // traffic capture switch (off by default; settings.traffic_capture)
+	trafficOn   bool // traffic capture switch (on by default; settings.traffic_capture)
 	llmRecOn    bool // LLM recording switch (off by default; settings.llm_record)
 	// Web search switch and source (off by default; settings.web_search_*). brave-free needs braveKey; tavily needs tavilyKey;
 	// keenable works keyless or with keenableKey.
@@ -355,6 +355,19 @@ func (m *Manager) notifyTerminal(taskID string) {
 const (
 	settingTrafficCapture      = "traffic_capture"
 	settingAgentTrafficBinding = "agent_traffic_binding"
+	// trafficCaptureDefault keeps the shipped behavior aligned with the proof
+	// path: prove_goal cannot close an HTTP goal from an unbound finding, so a
+	// fresh install with capture off produces findings that can never prove a
+	// goal. Operators who want recording off can still switch it off.
+	trafficCaptureDefault = true
+	// agentTrafficBindingDefault is the shipped default of that switch, kept in
+	// one place because three readers must agree. It is ON: with capture on and
+	// binding off, a finding can never be bound to the traffic it was proven
+	// with, prove_goal refuses every HTTP goal by design, and every task on an
+	// HTTP target can only end in timeout with 0/N goals met (observed live:
+	// 8 real findings, 4066 captured exchanges, 0 goals closed). Operators who
+	// want findings recorded but unprovable can still turn it off.
+	agentTrafficBindingDefault = true
 	settingWebSearchOn         = "web_search_enabled"
 	settingWebSearchBackend    = "web_search_backend"
 	settingBraveKey            = "brave_search_api_key"
@@ -632,7 +645,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	}
 	// Asset auto-completion engine (§5): HTTP probes routed through the recording
 	// proxy (via m.ProxyAddr, which honors the traffic-capture toggle).
-	m.trafficOn = pg.GetBool(settingTrafficCapture, false)
+	m.trafficOn = pg.GetBool(settingTrafficCapture, trafficCaptureDefault)
 	// LLM recording switch (off by default). The recorder reads this flag on every call.
 	m.llmRecOn = pg.GetBool(settingLLMRecord, false)
 	// Load persisted web-search config (default: off, ddgs).
@@ -671,7 +684,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	return m, nil
 }
 
-// TrafficEnabled reports whether traffic capture is on (default off). When off,
+// TrafficEnabled reports whether traffic capture is on (default on). When off,
 // no proxy/traffic tools/prompt are injected into agents (nothing is recorded).
 func (m *Manager) TrafficEnabled() bool {
 	m.mu.RLock()

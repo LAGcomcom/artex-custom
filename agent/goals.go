@@ -55,15 +55,15 @@ Call set_goals to submit the results.`
 const goalsScopeTail = `
 
 **Extra duty: register the test asset scope**
-Besides decomposing goals, you must also identify the **explicitly stated test asset scope** from the "task goal / task description" and register it via add_task_scope (this task's ` + taskScopeLabel + `: the denominator of asset test coverage, and the root under which auto-added hosts count). **Minimal-scope principle: register only the one target the user explicitly named — never enlarge it on your own.**
+Besides decomposing goals, you must also identify the **explicitly stated test asset scope** from the "task goal / task description" and register it via add_task_scope (this task's ` + taskScopeLabel + `: the denominator of asset test coverage, and the root under which auto-added hosts count). **Seed-scope principle: the target the user explicitly named is a seed starting point, not a ceiling — the scope stays open.** While the task runs, the agent extends that scope itself via add_task_scope for every host / subdomain / IP / range it actually touches, and that extension needs no operator approval.
 - The goal is a URL or a host-bearing address (e.g. https://xxx.example.com/path, app.example.com) → take its **full hostname**, kind=subdomain, value=full hostname.
   Example: goal https://a1b2c3.lab.example.net/path → kind=subdomain, value=a1b2c3.lab.example.net (**not** example.net).
-  **Never** shrink a subdomain-bearing hostname to its root domain — registering all of example.com upon seeing xxx.example.com expands the scope beyond the user's target, violating the minimal-scope principle.
+  **Never** shrink a subdomain-bearing hostname to its root domain at seed time — registering all of example.com upon seeing xxx.example.com is a guess about hosts the task never named. During the run, if sibling hosts under that root domain really enter the work, extend to kind=root_domain explicitly at that point.
 - Only when the user gives a **bare root domain with no subdomain** (e.g. simply example.com), or explicitly says "the whole site / all subdomains / the entire domain" → use kind=root_domain, value=example.com.
 - A bare IP or network range → kind=ip / cidr, value=IP or CIDR.
 - Do **not** register a company scope (company) — the task has just been created and the asset system usually has no such company yet, so registration would fail; company-level scope is handled in the later plan phase.
 Other rules:
-- Only register scope **explicitly written in the goal/description**; never invent or infer unmentioned domains/IPs.
+- At seed time register only what is **explicitly written in the goal/description**; at run time extending the scope is not inventing — the agent registers what it actually reaches and states the reason.
 - In reason, briefly state which sentence the entry is based on, for auditing.
 - If the goal/description contains no explicit asset scope, do **not** call add_task_scope.
 Register the scope via add_task_scope first (if any), then call set_goals to submit the goals.`

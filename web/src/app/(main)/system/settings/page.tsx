@@ -358,7 +358,7 @@ export default function SystemSettingsPage() {
               <br />
               {rich(
                 t(
-                  "When off (default) no traffic is recorded: the agent does <b>not</b> receive proxy configuration or traffic tools, and the prompt contains <b>no</b> proxy-related content. Agents are rebuilt immediately after switching.",
+                  "When off, no traffic is recorded: the agent does <b>not</b> receive proxy configuration or traffic tools, and the prompt contains <b>no</b> proxy-related content. Agents are rebuilt immediately after switching.",
                 ),
               )}
             </CardDescription>

@@ -134,11 +134,14 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 		LandlockABI: landlock.ABI(),
 	}
 	// Older panels render the full 409 body as a task error.
-	if dockerOK || r.URL.Query().Get("details") == "1" {
-		resp.LandlockPaths = landlockManifest()
-	}
 	if reporter, ok := rs.backend.(interface{ LandlockMode() string }); ok {
 		resp.LandlockMode = reporter.LandlockMode()
+	}
+	// The manifest describes the Linux worker policy. The native host backend
+	// runs no worker container, so it must not advertise that policy.
+	_, nativeHost := rs.backend.(*NativeBackend)
+	if (dockerOK || r.URL.Query().Get("details") == "1") && !nativeHost {
+		resp.LandlockPaths = landlockManifest()
 	}
 	if !dockerOK {
 		writeRunnerJSON(w, http.StatusConflict, resp)

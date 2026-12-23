@@ -503,7 +503,7 @@ func (s *Server) toolGetTaskNodeDetail() actool.CoreTool {
 // caller task fails closed.
 func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 	return wrTool("update_finding_report",
-		"Write/update the [detailed report] of a registered vulnerability (full Markdown text, replaces the old content wholesale). Pass as finding_id the id report_finding returned (the number in \"finding recorded: <id>\"). A report should cover: vulnerability overview, impact and harm, reproduction steps, evidence/PoC, and fix recommendations.",
+		"Write/update the [detailed report] of a registered vulnerability (full Markdown text, replaces the old content wholesale). Pass as finding_id the id report_finding returned (the number in \"finding recorded: <id>\"). A report should cover: vulnerability overview, impact and harm, reproduction steps, evidence/PoC, and fix recommendations. This step is mandatory: a finding without this report, or without a verified poe_level>=3 declaration, cannot be marked Confirmed.",
 		objSchema(map[string]any{
 			"finding_id":       map[string]any{"type": "integer", "description": "target vulnerability id (the id returned by report_finding)"},
 			"report":           strParam("full report text, Markdown format"),
@@ -630,14 +630,15 @@ func (s *Server) seedOrchestrationTools() {
 	s.healListTaskCredentialsSchema()
 	s.seedAutoReportFindingBinding()
 	s.unbindGoalMetDefault()
-	s.reseedGoalsPrompt()             // goals prompt gains the "extract operation constraints" step → old DBs append a new default version (one-time)
-	s.reseedMainAgentPrompt()         // mainagent prompt updated to orchestration-only (no shell/file/HTTP tools) → old DBs append a new default version (one-time)
-	s.reseedAutoPrompt()              // auto prompt hardened with explicit spawn_task(seed_first_intent=true) dispatch rules (one-time)
-	s.reseedPlannerPrompt()           // planner prompt: rewrites the "zero intents" justification rules + adds quantitative acceptance checks (one-time)
-	s.reseedWorkerPrompt()            // worker prompt: evidence quotes output lines only, the command goes in detail (one-time)
-	s.seedReporterAgent()             // seeds the "report writer" agent + tool bindings + finding trigger (one-time)
-	s.upgradeReporterTriggerMessage() // backfill migration for old DBs: makes the reporter send evidence_version back (one-time)
-	s.seedFindingTrafficTools()       // adds optional evidence params and read-only evidence tools, preserving user config
+	s.reseedGoalsPrompt()                 // goals prompt gains the "extract operation constraints" step → old DBs append a new default version (one-time)
+	s.reseedMainAgentPrompt()             // mainagent prompt updated to orchestration-only (no shell/file/HTTP tools) → old DBs append a new default version (one-time)
+	s.reseedAutoPrompt()                  // auto prompt hardened with explicit spawn_task(seed_first_intent=true) dispatch rules (one-time)
+	s.reseedPlannerPrompt()               // planner prompt: rewrites the "zero intents" justification rules + adds quantitative acceptance checks (one-time)
+	s.reseedWorkerPrompt()                // worker prompt: evidence quotes output lines only, the command goes in detail (one-time)
+	s.seedReporterAgent()                 // seeds the "report writer" agent + tool bindings + finding trigger (one-time)
+	s.upgradeReporterTriggerMessage()     // backfill migration for old DBs: makes the reporter send evidence_version back (one-time)
+	s.upgradeReporterTriggerConfirmGate() // backfill: report is mandatory before Confirmed (one-time)
+	s.seedFindingTrafficTools()           // adds optional evidence params and read-only evidence tools, preserving user config
 	s.seedFindingWorkflowTools()
 	s.seedFindingVerificationSchema()  // S1: poe_level / evidence_quotes on update_finding_report, added once per DB
 	s.seedFindingEvidenceSchema()      // optional counterevidence / confidence_rationale on report_finding, added once per DB
@@ -956,6 +957,16 @@ const reporterToolCallMessage = "A vulnerability was just registered via report_
 	"then read the current evidence list and its version with get_finding_traffic(finding_id) first (an empty list is normal — write the report as usual); " +
 	"if your run instructions enable auto-binding, verify and associate this vulnerability's traffic before reading. Use finding_node_id for node details." +
 	"Finally call update_finding_report(finding_id=finding_node_id, report, evidence_version=the version actually read) to save; " +
+	"evidence_version must be passed, or the report will be permanently marked as needing an update. Do not mix up the two kinds of id. " +
+	"A finding without this report cannot be marked Confirmed: it stays unverified."
+
+// reporterToolCallMessageV2 is the message shipped before the confirmation gate
+// was added; upgradeReporterTriggerConfirmGate matches it verbatim so a
+// user-modified trigger is never overwritten.
+const reporterToolCallMessageV2 = "A vulnerability was just registered via report_finding. Read finding_id (the standalone vulnerability record ID) and finding_node_id (the exploration node ID) from the returned JSON, " +
+	"then read the current evidence list and its version with get_finding_traffic(finding_id) first (an empty list is normal — write the report as usual); " +
+	"if your run instructions enable auto-binding, verify and associate this vulnerability's traffic before reading. Use finding_node_id for node details." +
+	"Finally call update_finding_report(finding_id=finding_node_id, report, evidence_version=the version actually read) to save; " +
 	"evidence_version must be passed, or the report will be permanently marked as needing an update. Do not mix up the two kinds of id."
 
 // Legacy trigger message (0.3.8 and earlier). Only records still matching it verbatim are migrated/overwritten; user-modified ones stay as-is.
@@ -988,6 +999,33 @@ func (s *Server) upgradeReporterTriggerMessage() {
 			return
 		}
 		log.Printf("[reporter] trigger message upgraded to read and return evidence_version")
+	}
+}
+
+// upgradeReporterTriggerConfirmGate appends the "no report, no confirmed"
+// sentence to reporter triggers that still carry the exact previous default.
+// One-time, and only the unmodified default copy is replaced.
+func (s *Server) upgradeReporterTriggerConfirmGate() {
+	const flag = "reporter_trigger_confirm_gate_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	defer func() { _ = s.m.pg.SetSetting(flag, "true") }() // attempt once
+	triggers, err := s.m.pg.ListTriggersFor("reporter")
+	if err != nil {
+		log.Printf("[reporter] failed to read triggers: %v", err)
+		return
+	}
+	for _, t := range triggers {
+		if !t.OnToolCall || t.ToolCallMessage != reporterToolCallMessageV2 {
+			continue // user-modified or not a finding trigger — leave it alone.
+		}
+		t.ToolCallMessage = reporterToolCallMessage
+		if err := s.m.pg.UpdateTrigger(t); err != nil {
+			log.Printf("[reporter] failed to add the confirmation gate to the trigger message: %v", err)
+			return
+		}
+		log.Printf("[reporter] trigger message upgraded with the confirmation gate")
 	}
 }
 

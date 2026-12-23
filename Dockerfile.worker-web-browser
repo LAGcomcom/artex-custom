@@ -1,0 +1,42 @@
+# ARTEX browser-capable worker overlay.
+#
+# The base worker deliberately stays small. This overlay adds Playwright CLI and
+# Chromium for chain_run browser probes and the playwright-cli skill. Build it
+# only when a task needs a real browser:
+#   docker build -f Dockerfile.worker-web-browser -t artex-worker-web-browser:local .
+#   ARTEX_WORKER_IMAGE=artex-worker-web-browser:local
+#
+# Keep PLAYWRIGHT_CLI_VERSION / PLAYWRIGHT_VERSION in sync with Dockerfile and
+# server/playwright_pins_test.go.
+FROM node:24.22.1-bookworm-slim@sha256:be8204d4bd327363357f532187b752ff62759c31bedf98e9e18fc08c9cbd605c AS node
+
+FROM ghcr.io/baarai/artex-worker:0.7.1@sha256:bceb73b46e20b1b9ba3b379b5228beb4f9be76a203e8a56eb2b55f71fb6481c3
+
+USER root
+ARG PLAYWRIGHT_CLI_VERSION=0.1.25
+ARG PLAYWRIGHT_VERSION=1.65.1
+
+# Reuse the pinned Node runtime from the official Node image instead of
+# installing a second, distro-specific Node from apt.
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -sf ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+    && mkdir -p /opt/playwright /home/exec/.cache \
+    && chown -R 10001:10001 /opt/playwright /home/exec
+
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright \
+    HOME=/home/exec \
+    XDG_CACHE_HOME=/home/exec/.cache
+
+RUN npm install -g "@playwright/cli@${PLAYWRIGHT_CLI_VERSION}" "playwright@${PLAYWRIGHT_VERSION}" \
+    && playwright-cli --help \
+    && playwright install --with-deps chromium \
+    && chmod -R a+rX /opt/playwright \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY scripts/worker-web-browser-smoke.sh /scripts/worker-web-browser-smoke.sh
+RUN chmod 0755 /scripts/worker-web-browser-smoke.sh
+
+USER 10001:10001
+WORKDIR /workspace

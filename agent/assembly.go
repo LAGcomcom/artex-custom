@@ -7,7 +7,9 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"sync"
+	"time"
 
+	"github.com/Autumn-27/artex/internal/toolmw"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -93,10 +95,31 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 	out, def.FindingGuidance = findingWorkflowTools(agentKey, out)
 	def.DNSLogGuidance = dnslogGuidance
 	for i, t := range out {
-		out[i] = guardPanic(t)
+		// guardPanic remains the handler's own recovery boundary; Wrap observes
+		// outside it, so a panic still becomes the same tool error result while
+		// the middleware chain itself is also protected.
+		out[i] = toolmw.Wrap(guardPanic(t), observeToolCall)
 	}
 	return out, def, cleanup
 }
+
+// slowToolCallThreshold is the point at which a tool call is worth a "slow"
+// log line. Most calls are sub-second; keeping the bar high avoids turning the
+// log into a per-call trace.
+const slowToolCallThreshold = 5 * time.Second
+
+// observeToolCall logs slow tool calls and failures. It is observation only:
+// it returns no values and never alters a tool's result.
+var observeToolCall = toolmw.Observe(func(ev toolmw.Event) {
+	switch {
+	case ev.Err != nil:
+		slog.Warn("[tools] call failed", "tool", ev.Tool, "duration", ev.Duration, "err", ev.Err)
+	case ev.IsError:
+		slog.Warn("[tools] tool returned an error result", "tool", ev.Tool, "duration", ev.Duration)
+	case ev.Duration >= slowToolCallThreshold:
+		slog.Info("[tools] slow call", "tool", ev.Tool, "duration", ev.Duration)
+	}
+})
 
 // This policy reaches all roles, even when dnslog is disabled or unbound.
 const dnslogGuidance = "\n\n**DNSLog / OAST policy**: Use the dnslog tool and the operator-configured global platform for callback allocation and polling. Never choose a public callback service or silently fall back to one. If the tool is unavailable, disabled, or fails, report the blocker and continue non-OAST checks; ask the operator to configure DNSLog or bind the tool. Do not invent callback domains or expose service credentials. For scanners, disable automatic OAST registration (Nuclei: -no-interactsh; BBOT: -c interactsh_disable=true); do not launch a separate Interactsh client with its public defaults. Use the allocated domain only within the authorized assessment. A callback is evidence to correlate with the test, not automatic vulnerability confirmation."
@@ -105,7 +128,8 @@ const dnslogGuidance = "\n\n**DNSLog / OAST policy**: Use the dnslog tool and th
 // harness runs each tool on its own goroutine, so a panic inside a handler can't
 // be recovered by the caller that started the run — it takes the whole process
 // down, and on restart the agent replays the same call and crashes again. Applied
-// last, so it covers every tool the agent can reach: domain, SDK, MCP and skill.
+// to every assembled tool, so it covers every tool the agent can reach: domain,
+// SDK, MCP and skill.
 func guardPanic(t actool.CoreTool) actool.CoreTool { return &guardedTool{CoreTool: t} }
 
 type guardedTool struct{ actool.CoreTool }

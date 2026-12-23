@@ -176,6 +176,9 @@ type ToolSet struct {
 	// file tools (defaultTools). ingest_bbot opens its file through the run's working
 	// directory below it; empty = the tool refuses every path.
 	workBase string
+	// traceDir is where chain_run writes flowengine traces. Workers set this to
+	// their run directory; empty falls back to <workBase>/tasks/<taskID>/traces.
+	traceDir string
 	// ownerNode is the exploration node that writes attach to: assets this run
 	// touches get anchored to it as lineage/provenance (NOT visibility — the asset
 	// graph is global and shared). Worker = its claimed intent; planner = begin root.
@@ -1870,7 +1873,14 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 			// one bound traffic_ref matching the finding's asset host (#124, P4.3).
 			// Lookup errors fail closed; unbound findings remain saved and visible.
 			if evidenceNode.Kind == db.KindFinding {
-				check, err := t.ts.VerifyFindingProofForNode(ctx, evidenceNode.ID, t.trafficProofChecker)
+				// Verification is a read of already-recorded evidence, so it must not
+				// inherit the run's deadline: at wrap-up the settle round runs on a
+				// context that may already be expired, and binding this lookup to it
+				// turns a provable finding into "verification unavailable" exactly
+				// when the final judgment needs the answer. Detach, but stay bounded.
+				vctx, vcancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+				check, err := t.ts.VerifyFindingProofForNode(vctx, evidenceNode.ID, t.trafficProofChecker)
+				vcancel()
 				if err != nil {
 					return actool.Errorf(fmt.Sprintf("prove_goal refused (fail-closed): finding %d proof verification unavailable (%v). Goal %d stays open.", ev, err, goal)), nil
 				}

@@ -120,3 +120,93 @@ func TestNonHTTPProbeJudgeSkipsStatus(t *testing.T) {
 		t.Fatal("an auth error passed a PONG expectation")
 	}
 }
+
+func TestLocalProbeProtocolsNormalize(t *testing.T) {
+	tests := []struct {
+		name       string
+		probe      Probe
+		wantMethod string
+	}{
+		{
+			name:       "command",
+			probe:      Probe{Protocol: "command", Command: "tool", Args: []string{"--check"}, ExpectContains: []string{"ok"}},
+			wantMethod: "COMMAND",
+		},
+		{
+			name:       "artifact",
+			probe:      Probe{Protocol: "artifact", Generator: "text", Path: "report.txt", Body: "content"},
+			wantMethod: "ARTIFACT",
+		},
+		{
+			name:       "browser",
+			probe:      Probe{Protocol: "browser", Script: "console.log('ok')", ExpectContains: []string{"ok"}},
+			wantMethod: "BROWSER",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if err := test.probe.normalize(); err != nil {
+				t.Fatalf("normalize: %v", err)
+			}
+			if got := test.probe.MethodName(); got != test.wantMethod {
+				t.Fatalf("method = %q, want %q", got, test.wantMethod)
+			}
+			if got := test.probe.Judge(0, "ok"); !got.OK {
+				t.Fatalf("judge: %v", got.Checks)
+			}
+		})
+	}
+}
+
+func TestLocalProbeProtocolsRequireTheirField(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		probe Probe
+	}{
+		{"command", Probe{Protocol: "command"}},
+		{"artifact", Probe{Protocol: "artifact"}},
+		{"browser", Probe{Protocol: "browser"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := test.probe.normalize(); err == nil {
+				t.Fatal("normalize accepted an incomplete local probe")
+			}
+		})
+	}
+}
+
+func TestToolProbeNormalizesAndExpandsInputs(t *testing.T) {
+	p := Probe{
+		Protocol: "tool",
+		Tool:     "jwt_forge",
+		ToolInput: map[string]any{
+			"token":  "{{TOKEN}}",
+			"nested": map[string]any{"claim": "{{CLAIM}}"},
+		},
+		ExpectContains: []string{"ok"},
+	}
+	if err := p.normalize(); err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	if got := p.MethodName(); got != "TOOL" {
+		t.Fatalf("method = %q", got)
+	}
+	missing := p.ProbeMissing("https://target.test", map[string]string{"TOKEN": "abc", "CLAIM": "admin"})
+	if len(missing) != 0 {
+		t.Fatalf("missing = %v", missing)
+	}
+	missing = p.ProbeMissing("https://target.test", map[string]string{"TOKEN": "abc"})
+	if len(missing) != 1 || missing[0] != "CLAIM" {
+		t.Fatalf("missing = %v", missing)
+	}
+	if got := p.Judge(0, `{"ok":true}`); !got.OK {
+		t.Fatalf("judge = %v", got.Checks)
+	}
+}
+
+func TestToolProbeRequiresToolName(t *testing.T) {
+	p := Probe{Protocol: "tool"}
+	if err := p.normalize(); err == nil {
+		t.Fatal("normalize accepted a tool probe without a tool name")
+	}
+}

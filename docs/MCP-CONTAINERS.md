@@ -128,3 +128,30 @@ calls, large inputs, proxy denial, resource limits and timeout/crash/OOM/pause/d
 cleanup. It makes no requests to a business target. To verify the optional REA
 image, run `ARTEX_REA_TEST_IMAGE=artex-mcp-rea:local go test ./sandbox -run TestDockerREAImage -count=1 -v`;
 this inspects a synthetic resource-only APK twice using the bundled JDK/JADX.
+
+## Optional Playwright browser example
+
+The browser MCP is a normal administrator-owned stdio profile; it does not need
+a second worker image. Build:
+
+```sh
+docker build -f Dockerfile.mcp-playwright -t artex-mcp-playwright:local .
+```
+
+Add the profile to the same `mcp-profiles.json` used for other task-scoped MCPs
+(an example lives at `deploy/mcp-profiles.browser.json`):
+
+```json
+{
+  "browser": {
+    "image": "artex-mcp-playwright:local",
+    "command": "/usr/local/bin/playwright-mcp",
+    "args": ["--headless", "--browser", "chromium"],
+    "memory_mib": 3072
+  }
+}
+```
+
+Enable the seeded `browser` MCP row and bind its tools to the agents that should
+use them. The profile image must already exist on the runner's Docker engine;
+the runner does not pull arbitrary images on demand.

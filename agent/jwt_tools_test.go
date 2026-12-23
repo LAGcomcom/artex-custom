@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -81,6 +82,60 @@ func TestInspectJWTRejectsMalformedToken(t *testing.T) {
 	if _, err := inspectJWT("onlyonesegment", nil); err == nil {
 		t.Fatal("a one-segment token must be refused")
 	}
+}
+
+func TestJWTForgeNoneAndClaims(t *testing.T) {
+	token := makeTestJWT(t, map[string]any{"alg": "HS256", "typ": "JWT"}, map[string]any{"sub": "user-1", "exp": 4102444800}, "secret")
+	out, err := forgeJWT(token, jwtForgeInput{Attack: "none"})
+	if err != nil {
+		t.Fatalf("forge none: %v", err)
+	}
+	if !strings.HasSuffix(out.Token, ".") {
+		t.Fatalf("none token = %q", out.Token)
+	}
+	parts := strings.Split(out.Token, ".")
+	header, _ := jwtDecodePart(parts[0])
+	if !strings.Contains(string(header), "none") {
+		t.Fatalf("header = %s", header)
+	}
+
+	out, err = forgeJWT(token, jwtForgeInput{Attack: "claims", Secret: "secret", Claims: map[string]any{"role": "admin"}})
+	if err != nil {
+		t.Fatalf("forge claims: %v", err)
+	}
+	payload, _ := jwtDecodePart(strings.Split(out.Token, ".")[1])
+	if !strings.Contains(string(payload), "admin") {
+		t.Fatalf("payload = %s", payload)
+	}
+}
+
+func TestJWTForgeUsesDictionaryWeakSecret(t *testing.T) {
+	token := makeTestJWT(t, map[string]any{"alg": "HS256"}, map[string]any{"sub": "user-1"}, "secret")
+	out, err := forgeJWT(token, jwtForgeInput{Attack: "weak_secret", Claims: map[string]any{"role": "admin"}})
+	if err != nil {
+		t.Fatalf("forge weak: %v", err)
+	}
+	parts := strings.Split(out.Token, ".")
+	if len(parts) != 3 {
+		t.Fatalf("token = %q", out.Token)
+	}
+	// The forged signature must verify with the dictionary secret.
+	header, _ := jwtDecodePart(parts[0])
+	payload, _ := jwtDecodePart(parts[1])
+	m := hmac.New(sha256.New, []byte("secret"))
+	m.Write([]byte(parts[0] + "." + parts[1]))
+	if !hmac.Equal(m.Sum(nil), mustDecodeRawURL(t, parts[2])) {
+		t.Fatalf("forged signature does not verify; header=%s payload=%s", header, payload)
+	}
+}
+
+func mustDecodeRawURL(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := base64.RawURLEncoding.DecodeString(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
 
 func TestJWTInspectRegisteredOnWorker(t *testing.T) {

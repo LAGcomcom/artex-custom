@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ARTEX 能力对比</title>
+<style>
+  :root{--bg:#0b1020;--panel:#121a2f;--panel2:#17213b;--text:#e7eefc;--muted:#8fa1c2;--line:#243354;--cyan:#36d6e7;--green:#5ee0a0;--amber:#f6c85f;--red:#ff7b8a;}
+  *{box-sizing:border-box}
+  body{margin:0;background:radial-gradient(1200px 600px at 20% -10%,#1b2d57 0%,var(--bg) 55%);color:var(--text);font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif;line-height:1.55}
+  .wrap{max-width:1120px;margin:0 auto;padding:44px 26px 60px}
+  .eyebrow{color:var(--cyan);font-size:12px;letter-spacing:.18em;text-transform:uppercase;font-weight:700}
+  h1{font-size:40px;line-height:1.15;margin:10px 0 10px;letter-spacing:-.02em}
+  .sub{color:var(--muted);font-size:14px;max-width:840px}
+  .badge{display:inline-flex;gap:8px;align-items:center;margin-top:14px;padding:7px 12px;border:1px solid var(--line);background:rgba(54,214,231,.07);border-radius:999px;color:#bfeff5;font-size:12px}
+  .dot{width:7px;height:7px;border-radius:50%;background:var(--green);box-shadow:0 0 12px var(--green)}
+  .cards{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:30px 0 34px}
+  .card{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:16px;padding:18px 18px 16px;box-shadow:0 12px 40px rgba(0,0,0,.18)}
+  .card .k{color:var(--muted);font-size:12px;letter-spacing:.04em;text-transform:uppercase}
+  .card .v{font-size:38px;font-weight:800;letter-spacing:-.04em;margin:8px 0 2px}
+  .card .v small{font-size:16px;font-weight:600;color:var(--muted);letter-spacing:0}
+  .card .d{color:var(--muted);font-size:12px}
+  .cyan{color:var(--cyan)}.green{color:var(--green)}.amber{color:var(--amber)}
+  h2{font-size:20px;margin:36px 0 14px;letter-spacing:-.01em}
+  .grid2{display:grid;grid-template-columns:1.08fr .92fr;gap:18px}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:20px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:9px 8px;border-bottom:1px solid rgba(36,51,84,.75);vertical-align:top}
+  th{color:var(--muted);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.06em}
+  td.num{text-align:right;font-variant-numeric:tabular-nums}
+  .up{color:var(--green);font-weight:700}
+  .dim{color:var(--muted)}
+  .bar-row{margin:12px 0 16px}
+  .bar-top{display:flex;justify-content:space-between;font-size:12px;margin-bottom:5px;color:#cdd9ef}
+  .bar-top span:last-child{color:var(--muted);font-variant-numeric:tabular-nums}
+  .track{height:8px;background:#0d1528;border:1px solid #1e2c4a;border-radius:99px;overflow:hidden;margin:4px 0}
+  .fill{height:100%;border-radius:99px}
+  .b{background:linear-gradient(90deg,#3d527d,#6478a5)}
+  .c{background:linear-gradient(90deg,#1eb9ca,#5ee0a0)}
+  .legend{display:flex;gap:16px;color:var(--muted);font-size:11px;margin-bottom:6px}
+  .legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+  .list{margin:0;padding-left:18px;color:#d6e2f6;font-size:13.5px}
+  .list li{margin:9px 0}
+  .list b{color:#fff}
+  .pill{display:inline-block;padding:2px 8px;border-radius:999px;background:rgba(94,224,160,.09);border:1px solid rgba(94,224,160,.25);color:#b8f5d8;font-size:11px;font-weight:600}
+  .note{color:var(--muted);font-size:12.5px;margin-top:10px}
+  .wide{margin-top:18px}
+  .footer{color:#6f82a4;font-size:11.5px;margin-top:34px;border-top:1px solid var(--line);padding-top:14px}
+  @media(max-width:850px){.cards{grid-template-columns:repeat(2,1fr)}.grid2{grid-template-columns:1fr}h1{font-size:31px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="eyebrow">ARTEX / capability delta</div>
+  <h1>当前工作区 vs GitHub 基线</h1>
+  <div class="sub">基线：<code>origin/main</code> = <code>e984eb4b</code>（2026-12-20）。当前：<code>D:\artex-定制版</code> 工作区（含未提交改动）。结论是工程估算，不是 benchmark。</div>
+  <div class="badge"><span class="dot"></span> 执行层补齐：工具 → 浏览器 → 宿主 → 可回放多步链</div>
+
+  <div class="cards">
+    <div class="card"><div class="k">综合攻击能力</div><div class="v cyan">1.7<small>x</small></div><div class="d">保守 1.4 / 激进 2.0</div></div>
+    <div class="card"><div class="k">对目标攻击面</div><div class="v green">2.2<small>x</small></div><div class="d">工具 × 协议 × 运行镜像（未计 browser/native 质变）</div></div>
+    <div class="card"><div class="k">Worker 工具</div><div class="v amber">77</div><div class="d">67 → 77（+10）</div></div>
+    <div class="card"><div class="k">新增生产代码</div><div class="v">8.0<small>k 行</small></div><div class="d">46 个 Go 文件；测试另 4.8k 行</div></div>
+  </div>
+
+  <div class="grid2">
+    <div class="panel">
+      <h2 style="margin-top:0">硬增量</h2>
+      <table>
+        <tr><th>项</th><th class="num">GitHub</th><th class="num">现在</th><th class="num">增量</th></tr>
+        <tr><td>可调用工具并集</td><td class="num">93</td><td class="num">103</td><td class="num up">+10</td></tr>
+        <tr><td>Worker 工具</td><td class="num">67</td><td class="num">77</td><td class="num up">+10</td></tr>
+        <tr><td>链 probe 协议</td><td class="num">4</td><td class="num">8</td><td class="num up">+4</td></tr>
+        <tr><td>运行镜像（worker + MCP）</td><td class="num">3</td><td class="num">6</td><td class="num up">+3</td></tr>
+        <tr><td>专用利用 CLI</td><td class="num">1</td><td class="num">5</td><td class="num up">+4</td></tr>
+        <tr><td>浏览器运行路径</td><td class="num">0</td><td class="num">2</td><td class="num up">+2</td></tr>
+        <tr><td>API 路由</td><td class="num">353</td><td class="num">355</td><td class="num up">+2</td></tr>
+        <tr><td>内置 skill 包</td><td class="num">26</td><td class="num">26</td><td class="num dim">0</td></tr>
+        <tr><td>Web 页面</td><td class="num">29</td><td class="num">29</td><td class="num dim">0</td></tr>
+      </table>
+      <div class="note">新增 10 个 Worker 工具：param_discover / jwt_forge / graphql_audit / oauth_probe / url_history / commix_scan / ssti_scan / java_payload / php_payload / chain_replay。</div>
+    </div>
+
+    <div class="panel">
+      <h2 style="margin-top:0">能力评分卡（0–5）</h2>
+      <div class="legend"><span><i style="background:#6478a5"></i>GitHub 基线</span><span><i style="background:#5ee0a0"></i>当前</span></div>
+      <div class="bar-row"><div class="bar-top"><span>授权/审批摩擦</span><span>2.0 → 5.0</span></div><div class="track"><div class="fill b" style="width:40%"></div></div><div class="track"><div class="fill c" style="width:100%"></div></div></div>
+      <div class="bar-row"><div class="bar-top"><span>协议/执行器种类</span><span>2.0 → 4.5</span></div><div class="track"><div class="fill b" style="width:40%"></div></div><div class="track"><div class="fill c" style="width:90%"></div></div></div>
+      <div class="bar-row"><div class="bar-top"><span>浏览器 / SPA</span><span>1.0 → 4.5</span></div><div class="track"><div class="fill b" style="width:20%"></div></div><div class="track"><div class="fill c" style="width:90%"></div></div></div>
+      <div class="bar-row"><div class="bar-top"><span>Web/API 工具广度</span><span>4.0 → 4.5</span></div><div class="track"><div class="fill b" style="width:80%"></div></div><div class="track"><div class="fill c" style="width:90%"></div></div></div>
+      <div class="bar-row"><div class="bar-top"><span>多步攻击链</span><span>3.0 → 4.5</span></div><div class="track"><div class="fill b" style="width:60%"></div></div><div class="track"><div class="fill c" style="width:90%"></div></div></div>
+      <div class="bar-row"><div class="bar-top"><span>证据链 / 确认</span><span>4.0 → 5.0</span></div><div class="track"><div class="fill b" style="width:80%"></div></div><div class="track"><div class="fill c" style="width:100%"></div></div></div>
+      <div class="bar-row" style="margin-bottom:0"><div class="bar-top"><span>持久性 / 抗超时</span><span>3.0 → 4.5</span></div><div class="track"><div class="fill b" style="width:60%"></div></div><div class="track"><div class="fill c" style="width:90%"></div></div></div>
+    </div>
+  </div>
+
+  <div class="panel wide">
+    <h2 style="margin-top:0">五个真正的质变</h2>
+    <ol class="list">
+      <li><b>工具 → 可执行利用原语：</b>隐藏参数、GraphQL、OAuth、JWT 伪造、命令注入、SSTI、Java/PHP payload 从“技能说明”变成原生工具。</li>
+      <li><b>链执行器 4 → 8：</b><code>chain_run</code> 增加 command / artifact / browser / tool 四类 probe；<code>chain_replay</code> 可无执行器回放 trace。</li>
+      <li><b>浏览器 0 → 2 条路径：</b>worker-web-browser（Playwright + Chromium）与 MCP Playwright 容器；DOM XSS、SPA、HAR、截图可真实执行。</li>
+      <li><b>Native 宿主后端：</b>约 5,832 行，Docker-only → 本机进程/PTY/ACL/quota/Landlock；本机工具链直接可用。</li>
+      <li><b>审批与 scope 质变：</b>network_access 从人工 approve 改为自助入 scope；终局 planner 固定 4 分钟；traffic capture/binding 默认开启，HTTP 任务能闭环。</li>
+    </ol>
+    <div class="note"><span class="pill">注意口径</span> 综合 1.7x；目标攻击面约 2.2x；Web/API + 浏览器 + 多步链约 2–3x；可打目标范围从“人工白名单”变为“自动扩账本”，理论上无上限。AD/云/K8s/C2/无线/移动基本未变。</div>
+  </div>
+
+  <div class="footer">完整报告：docs/audits/ARTEX-vs-GitHub-2026-12-23.md · 基线 commit e984eb4b · 生成于 2026-12-23</div>
+</div>
+</body>
+</html>

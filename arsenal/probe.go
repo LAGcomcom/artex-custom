@@ -35,8 +35,10 @@ type BasicAuth struct {
 // the following steps can use.
 type Probe struct {
 	// Protocol selects the executor: "" / "http" (the default request above),
-	// "redis" (RESP commands over TCP), "mysql" (a real driver query), or
-	// "ssrf" (an HTTP endpoint that fetches a URL we choose).
+	// "redis" (RESP commands over TCP), "mysql" (a real driver query),
+	// "ssrf" (an HTTP endpoint that fetches a URL we choose), one of the
+	// local executors "command", "artifact" and "browser", or "tool" (an
+	// ARTEX domain tool invoked by name).
 	Protocol       string            `json:"protocol,omitempty"`
 	Method         string            `json:"method,omitempty"`
 	Path           string            `json:"path,omitempty"`
@@ -60,6 +62,20 @@ type Probe struct {
 	Password    string   `json:"password,omitempty"`
 	Query       string   `json:"query,omitempty"`
 	Commands    []string `json:"commands,omitempty"`
+
+	// Local executor fields. Command is a registered program name; Args are
+	// passed literally. Generator names a registered artifact generator; Script
+	// is a browser test script.
+	Command   string   `json:"command,omitempty"`
+	Args      []string `json:"args,omitempty"`
+	Generator string   `json:"generator,omitempty"`
+	Script    string   `json:"script,omitempty"`
+
+	// Tool executor fields. Tool names a registered ARTEX domain tool (for
+	// example param_discover or jwt_forge); ToolInput is its JSON input object.
+	// Placeholders in every string value are expanded from target and vars.
+	Tool      string         `json:"tool,omitempty"`
+	ToolInput map[string]any `json:"tool_input,omitempty"`
 
 	// SSRF fields. SSRFMode is "ports" (map loopback ports) or "url" (fetch one
 	// chosen URL, e.g. gopher). SSRFParam is the query parameter name (default
@@ -108,6 +124,26 @@ func (p *Probe) normalize() error {
 			return fmt.Errorf("mysql probe needs a user (user or basic_auth.user)")
 		}
 		return p.normalizeExpectations()
+	case "command":
+		if strings.TrimSpace(p.Command) == "" {
+			return fmt.Errorf("command probe needs a command")
+		}
+		return p.normalizeExpectations()
+	case "artifact":
+		if strings.TrimSpace(p.Generator) == "" {
+			return fmt.Errorf("artifact probe needs a generator")
+		}
+		return p.normalizeExpectations()
+	case "browser":
+		if strings.TrimSpace(p.Script) == "" {
+			return fmt.Errorf("browser probe needs a script")
+		}
+		return p.normalizeExpectations()
+	case "tool":
+		if strings.TrimSpace(p.Tool) == "" {
+			return fmt.Errorf("tool probe needs a tool name")
+		}
+		return p.normalizeExpectations()
 	case "ssrf":
 		if strings.TrimSpace(p.Path) == "" {
 			return fmt.Errorf("ssrf probe needs the endpoint path")
@@ -141,7 +177,7 @@ func (p *Probe) normalize() error {
 		}
 		return p.normalizeExpectations()
 	default:
-		return fmt.Errorf("probe protocol %q is not one of http/redis/mysql/ssrf", p.Protocol)
+		return fmt.Errorf("probe protocol %q is not one of http/redis/mysql/ssrf/command/artifact/browser/tool", p.Protocol)
 	}
 }
 
@@ -211,6 +247,14 @@ func (p Probe) MethodName() string {
 		return "REDIS"
 	case "mysql":
 		return "MYSQL"
+	case "command":
+		return "COMMAND"
+	case "artifact":
+		return "ARTIFACT"
+	case "browser":
+		return "BROWSER"
+	case "tool":
+		return "TOOL"
 	case "ssrf":
 		if strings.TrimSpace(p.Method) == "" {
 			return "GET"
@@ -258,8 +302,10 @@ func (p Probe) RequestURL(target string) (string, error) {
 // ProbeInputs is every string of a probe a variable can appear in, in a stable
 // order, for the missing-placeholder check.
 func (p Probe) ProbeInputs() []string {
-	out := []string{p.Path, p.Body, p.Address, p.User, p.Password, p.Query, p.SSRFURL}
+	out := []string{p.Path, p.Body, p.Address, p.User, p.Password, p.Query, p.SSRFURL, p.Command, p.Generator, p.Script, p.Tool}
 	out = append(out, p.Commands...)
+	out = append(out, p.Args...)
+	out = append(out, toolInputStrings(p.ToolInput)...)
 	for _, k := range sortedKeys(p.Headers) {
 		out = append(out, p.Headers[k])
 	}
@@ -313,6 +359,40 @@ func sortedKeys[V any](m map[string]V) []string {
 	return out
 }
 
+// toolInputStrings walks a tool input object so ProbeMissing can see every
+// {{VAR}} a tool step carries, not only a top-level string. The depth guard
+// keeps a malformed in-memory value from turning validation into a walk loop;
+// JSON-decoded inputs cannot contain cycles.
+func toolInputStrings(v any) []string {
+	var out []string
+	var walk func(any, int)
+	walk = func(cur any, depth int) {
+		if depth > 8 || cur == nil {
+			return
+		}
+		switch x := cur.(type) {
+		case string:
+			out = append(out, x)
+		case []string:
+			out = append(out, x...)
+		case []any:
+			for _, item := range x {
+				walk(item, depth+1)
+			}
+		case map[string]string:
+			for _, key := range sortedKeys(x) {
+				out = append(out, x[key])
+			}
+		case map[string]any:
+			for _, key := range sortedKeys(x) {
+				walk(x[key], depth+1)
+			}
+		}
+	}
+	walk(v, 0)
+	return out
+}
+
 // ProbeMissing is the placeholders a probe still needs after target and vars
 // have been applied.
 func (p Probe) ProbeMissing(target string, vars map[string]string) []string {
@@ -363,12 +443,15 @@ func (p Probe) Judge(status int, body string) Verdict {
 			v.Checks = append(v.Checks, fail)
 		}
 	}
-	if p.ProtocolName() == "redis" || p.ProtocolName() == "mysql" {
+	switch p.ProtocolName() {
+	case "redis", "mysql", "command", "artifact", "browser", "tool":
 		// Non-HTTP protocols have no status line; expectations are text-only.
-	} else if len(p.ExpectStatus) > 0 {
-		add(intIn(status, p.ExpectStatus), "status "+strconv.Itoa(status)+" is expected", "status "+strconv.Itoa(status)+" is not one of "+statusList(p.ExpectStatus))
-	} else {
-		add(status >= 200 && status < 400, "status "+strconv.Itoa(status)+" is 2xx/3xx", "status "+strconv.Itoa(status)+" is not 2xx/3xx")
+	default:
+		if len(p.ExpectStatus) > 0 {
+			add(intIn(status, p.ExpectStatus), "status "+strconv.Itoa(status)+" is expected", "status "+strconv.Itoa(status)+" is not one of "+statusList(p.ExpectStatus))
+		} else {
+			add(status >= 200 && status < 400, "status "+strconv.Itoa(status)+" is 2xx/3xx", "status "+strconv.Itoa(status)+" is not 2xx/3xx")
+		}
 	}
 	lower := strings.ToLower(body)
 	for _, want := range p.ExpectContains {

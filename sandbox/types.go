@@ -32,6 +32,7 @@ const (
 
 	BackendDocker     = "docker"
 	BackendKubernetes = "kubernetes"
+	BackendNative     = "native"
 
 	DefaultRunnerURL     = "http://artex-runner:8789"
 	DefaultRunnerAddr    = ":8789"
@@ -76,6 +77,8 @@ const (
 	DefaultTimeoutMS = 600000
 	MaxTimeoutMS     = 3600000
 	MaxOutputBytes   = 1 << 20 // 1 MiB per stream
+	// MaxStdinBytes bounds ExecRequest.Stdin (1 MiB).
+	MaxStdinBytes    = 1 << 20
 	MaxEnvValueBytes = 8192
 	// MaxDenyRules bounds the block rules a panel run may hand the runner; the
 	// list is serialized into the proxy environment.
@@ -150,6 +153,16 @@ type ExecRequest struct {
 	// variables, whose paths do not exist in the worker.
 	Capture *ExecCapture `json:"capture,omitempty"`
 
+	// Stdin is written to the child's standard input. ValidateExecRequest
+	// refuses values above MaxStdinBytes.
+	Stdin string `json:"stdin,omitempty"`
+	// Pty requests a pseudo-terminal for the child. It cannot be combined with
+	// Capture: traffic capture needs a pipe, not a terminal.
+	Pty bool `json:"pty,omitempty"`
+	// StdinCloseAfter closes the child's standard input after Stdin is written,
+	// so a command that reads until EOF does not wait forever.
+	StdinCloseAfter bool `json:"stdin_close_after,omitempty"`
+
 	// droppedScope holds the scope entries ValidateExecRequest dropped as
 	// invalid, for the runner's log.
 	droppedScope []string
@@ -177,6 +190,10 @@ type ExecResponse struct {
 	// ProxyHosts are the name and address the task's egress proxy answers on
 	// inside the task network: platform infrastructure, never a target.
 	ProxyHosts []string `json:"proxy_hosts,omitempty"`
+	// StdoutFile and StderrFile are runner-side paths holding the captured
+	// streams when the caller asked for files instead of inline text.
+	StdoutFile string `json:"stdout_file,omitempty"`
+	StderrFile string `json:"stderr_file,omitempty"`
 }
 
 // KillResponse is the response body for POST /v1/tasks/{id}/kill.

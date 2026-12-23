@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/config"
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -372,10 +373,46 @@ func isSkillWordlistPath(p string) bool {
 	if !strings.HasPrefix(p, root+"/") {
 		return false
 	}
-	rel := strings.TrimPrefix(p, root+"/")
-	parts := strings.Split(rel, "/")
-	// <skill>/wordlists/<file...>: the explicit wordlist directory only.
-	return len(parts) >= 3 && parts[1] == "wordlists"
+	return isSkillWordlistRelative(strings.TrimPrefix(p, root+"/"))
+}
+
+// isSkillWordlistRelative accepts only <skill>/wordlists/<file...> below the
+// worker skill root. A skill's scripts/ and references/ directories are not
+// wordlist sources.
+func isSkillWordlistRelative(rel string) bool {
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	return len(parts) >= 3 && parts[0] != "" && parts[1] == "wordlists"
+}
+
+// mapWorkerSkillWordlist maps the worker-visible /app/skills path to the
+// panel-host skill directory. wordlist_run runs in the panel process, while the
+// LLM sees worker paths in its skill instructions; on native Windows the raw
+// path is not absolute and would otherwise be joined under the task workspace.
+func mapWorkerSkillWordlist(raw string) (path string, root string, ok bool) {
+	raw = filepath.ToSlash(filepath.Clean(strings.TrimSpace(raw)))
+	workerRoot := filepath.ToSlash(filepath.Clean(WorkerSkillRoot()))
+	var rel string
+	switch {
+	case strings.HasPrefix(raw, "/app/skills/"):
+		rel = strings.TrimPrefix(raw, "/app/skills/")
+	case workerRoot != "/" && strings.HasPrefix(raw, strings.TrimSuffix(workerRoot, "/")+"/"):
+		rel = strings.TrimPrefix(raw, strings.TrimSuffix(workerRoot, "/")+"/")
+	default:
+		return "", "", false
+	}
+	if !isSkillWordlistRelative(rel) {
+		return "", "", false
+	}
+	hostRoot := workerRoot
+	if workerRoot == DefaultWorkerSkillRoot {
+		if d, err := config.SkillDir(); err == nil {
+			hostRoot = d
+		}
+	}
+	if strings.TrimSpace(hostRoot) == "" {
+		return "", "", false
+	}
+	return filepath.Join(hostRoot, filepath.FromSlash(rel)), hostRoot, true
 }
 
 func resolveWordlistPath(runDir, raw string) (string, error) {
@@ -394,11 +431,18 @@ func resolveWordlistPath(runDir, raw string) (string, error) {
 		}
 	}
 	candidate := raw
-	if !filepath.IsAbs(candidate) {
+	skillRoot := ""
+	if mapped, root, ok := mapWorkerSkillWordlist(raw); ok {
+		candidate = mapped
+		skillRoot = root
+	} else if !filepath.IsAbs(candidate) {
 		candidate = filepath.Join(runDir, candidate)
 	}
 	candidate = filepath.Clean(candidate)
 	allowed := withinDir(runDir, candidate) || isSkillWordlistPath(candidate)
+	if skillRoot != "" && withinDir(skillRoot, candidate) {
+		allowed = true
+	}
 	if !allowed {
 		for _, root := range wordlistRoots() {
 			if withinDir(root, candidate) {
@@ -418,6 +462,9 @@ func resolveWordlistPath(runDir, raw string) (string, error) {
 	// Re-check the roots after EvalSymlinks: a symlink inside the workspace must
 	// not become a read of /etc/shadow or another arbitrary file.
 	allowed = withinDir(runDir, resolved) || isSkillWordlistPath(resolved)
+	if skillRoot != "" && withinDir(skillRoot, resolved) {
+		allowed = true
+	}
 	if !allowed {
 		for _, root := range wordlistRoots() {
 			if withinDir(root, resolved) {

@@ -210,6 +210,40 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 	return db.VerificationVerified, ""
 }
 
+// findingConfirmationRefusal explains why a finding may not move to the
+// triage status "confirmed" yet. "confirmed" is the human disposition that
+// certifies a real, reproducible vulnerability; it must be backed by the
+// machine-checked S1 verification that update_finding_report records from
+// bound proof traffic (poe_level >= 3 plus verbatim evidence quotes). A
+// finding whose report agent never ran has no report, poe_level 0 and
+// verification_status "unverified", so it stays pending until the report is
+// written and verified. An empty return means confirmation is allowed.
+func findingConfirmationRefusal(f *db.DBFinding) string {
+	if f == nil {
+		return "finding not found"
+	}
+	if strings.TrimSpace(f.Report) == "" {
+		return "no detailed report has been written yet: the report agent must call update_finding_report before this finding can be confirmed"
+	}
+	if f.VerificationStatus == db.VerificationVerified && f.PoELevel >= verificationMinPOE {
+		return ""
+	}
+	note := strings.TrimSpace(f.VerificationNote)
+	if note == "" {
+		note = "not verified"
+	}
+	return fmt.Sprintf("verification is %s (poe_level=%d, %s): update_finding_report must declare poe_level >= %d with exact evidence_quotes copied from a bound proof/verification response", f.VerificationStatus, f.PoELevel, note, verificationMinPOE)
+}
+
+// findingConfirmationRefusalByID loads the finding and applies the gate above.
+func (s *Server) findingConfirmationRefusalByID(id int64) (string, error) {
+	f, err := s.m.pg.GetFinding(id)
+	if err != nil {
+		return "", err
+	}
+	return findingConfirmationRefusal(f), nil
+}
+
 func quoteInBodies(nq string, bodies []boundBody) bool {
 	for _, bb := range bodies {
 		if !bb.nonText && strings.Contains(bb.text, nq) {

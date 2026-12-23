@@ -55,8 +55,8 @@ export type SystemSettingsPageAction =
 
 export const initialSystemSettingsPageState: SystemSettingsPageState = {
   switches: {
-    trafficCapture: false,
-    agentTrafficBinding: false,
+    trafficCapture: true,
+    agentTrafficBinding: true,
     injectPlanner: true,
     injectWorker: true,
     noaCompaction: false,

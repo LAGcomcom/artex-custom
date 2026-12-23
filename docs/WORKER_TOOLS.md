@@ -108,3 +108,51 @@ docker run --rm --read-only \
 
 The official 0.7.1 image is expected to FAIL this smoke test; that is the
 capability boundary the probe and the two-layer skill gate enforce.
+
+## worker-web-plus overlay
+
+`Dockerfile.worker-web-plus` keeps the normal `worker-web` toolchain and adds
+the binaries used by the heavy exploit wrappers:
+
+- `gau` — historical URL collection for `url_history`.
+- `commix` — command-injection validation.
+- `sstimap` — SSTI validation.
+- `ysoserial` and `phpggc` — Java/PHP payload generation.
+
+Build it on the Docker host and select it with:
+
+```sh
+docker build -f Dockerfile.worker-web-plus -t artex-worker-web-plus:local .
+# ARTEX_WORKER_IMAGE=artex-worker-web-plus:local
+```
+
+The image's smoke test is `/scripts/worker-web-plus-smoke.sh`; it runs the
+normal worker smoke first, then checks the four heavy tool entry points and
+their payload/script paths. The tools remain worker-scoped: the panel never
+executes them against a target directly.
+
+## worker-web-browser overlay
+
+`Dockerfile.worker-web-browser` adds Node, `@playwright/cli`, Playwright and
+Chromium to the official worker image. It is optional because Chromium is the
+largest part of the image; select it only for tasks that need a real browser:
+
+```sh
+docker build -f Dockerfile.worker-web-browser -t artex-worker-web-browser:local .
+# ARTEX_WORKER_IMAGE=artex-worker-web-browser:local
+```
+
+The image's smoke test is `/scripts/worker-web-browser-smoke.sh`. `chain_run`
+browser probes now fail closed in `ARTEX_SANDBOX=required` if this image (or
+another image carrying `playwright-cli`) is not selected, instead of silently
+running Chromium on the panel host.
+
+## Native Web tools (no extra worker binary)
+
+These tools run in the panel process and share the recording proxy, target gate,
+named identities and evidence path:
+
+- `param_discover` — Arjun-style baseline/chunk/confirm hidden-parameter discovery.
+- `jwt_forge` — local alg=none/weak-secret/claim-forging helper after `jwt_inspect`.
+- `graphql_audit` — introspection, GraphiQL, GET mutation, suggestions, tracing and alias checks.
+- `oauth_probe` — redirect_uri, state and PKCE checks against one authorize endpoint.

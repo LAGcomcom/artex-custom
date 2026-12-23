@@ -1,0 +1,571 @@
+{
+  "schema": 1,
+  "version": "artex-skills/1",
+  "skills": [
+    {
+      "name": "ai-app-security",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "2cd1760fdce7fa3f71bac5d5897a23cb21a6e5d8059388858dacf4d677ad9e3d",
+          "size": 5972
+        }
+      ]
+    },
+    {
+      "name": "api-recon",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "40a2a4a4dd859774ba97881284699e877c0aaf50e61fdc83ab8e37b57c6d35eb",
+          "size": 22845
+        },
+        {
+          "path": "reference.md",
+          "sha256": "0d88c9189c903e4300b0a0ae9c177ce42ff231179d618d089d037b8c060e4d7d",
+          "size": 22171
+        },
+        {
+          "path": "scripts/build_perm_tree.py",
+          "sha256": "0a4814fc3576c617b2ea92efcb9d3741070a58c058924d5872beb3b8586863ba",
+          "size": 8164
+        },
+        {
+          "path": "scripts/extract_route_map.py",
+          "sha256": "a96fce4cdf77ebdc0b099ba2259e2613c68be639c271250121761bd7c3a594ad",
+          "size": 1351
+        },
+        {
+          "path": "scripts/harvest_static.py",
+          "sha256": "55436323a99640fb9645e5622e30ed4cccb82dd8ec8f1c7c9435de0802016d0e",
+          "size": 8798
+        },
+        {
+          "path": "scripts/package-lock.json",
+          "sha256": "a9ecd3de795b8976d305297788cce436326696a4e0084aa69fa1672152a165c9",
+          "size": 11937
+        },
+        {
+          "path": "scripts/package.json",
+          "sha256": "f9dcd16213b38b64175f08ac7829e6289b87784b28fc645a1028d377c944b7f2",
+          "size": 216
+        },
+        {
+          "path": "scripts/preload.js",
+          "sha256": "ea67aa042c1af9868eaa5d185d022c93b0aca1ced69253ba2623739643a8b135",
+          "size": 13176
+        },
+        {
+          "path": "scripts/runtime_harvest.js",
+          "sha256": "476357c4cbeefd1d727d65f2f312087d044069755b5fc32c3242ca2385d653ed",
+          "size": 11674
+        },
+        {
+          "path": "scripts/spider_mpa.py",
+          "sha256": "0632a283e4bae735444ae5218a455237aaed0510d4feca5bd38c382ec4a36bbd",
+          "size": 6038
+        },
+        {
+          "path": "wordlists/api.txt",
+          "sha256": "59572b76aadb5d2f5d3201c4a214c28c369581ec6d96e452f7fdf9d48599dd7c",
+          "size": 1921
+        }
+      ]
+    },
+    {
+      "name": "api-security",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "e2e6ad281e0942fa5de0923f88b25dea4461fc9e85fbf2d4e782a84baf2afd57",
+          "size": 9433
+        }
+      ]
+    },
+    {
+      "name": "finding-evidence",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "17888fde16287d819f7cfde3d626cd266c5f0620623b2cad9a9c9c356a6ec019",
+          "size": 6333
+        }
+      ]
+    },
+    {
+      "name": "java-auth-audit",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "9bdde4a310fb8418d57c1de6ba309c16224b183ad4bda54599f817965ce0cf04",
+          "size": 27322
+        },
+        {
+          "path": "references/ANNOTATION_AUTH.md",
+          "sha256": "ab33d4ab326139def1b680fe0e2130d4bac720a26f9d398c7e7eb2a75b55a040",
+          "size": 9466
+        },
+        {
+          "path": "references/BYPASS_PATTERNS.md",
+          "sha256": "8f93c386fcb838cb98277364d9392db6083ec4c3388ba4f2e75688a7ce95c488",
+          "size": 24770
+        },
+        {
+          "path": "references/DECOMPILE_STRATEGY.md",
+          "sha256": "88a43ce8059af50752f0bb286fc1017e591a6326038765bf21356b41ed46d675",
+          "size": 13662
+        },
+        {
+          "path": "references/FILTER_INTERCEPTOR.md",
+          "sha256": "1ba65d3d1a6e0e36bd73754de3c011c84d22dd43600af64ce1a62d01c49104ab",
+          "size": 11220
+        },
+        {
+          "path": "references/JWT.md",
+          "sha256": "09380f0913415c3c3453ca0d1e0eb1cda19b9791365ece92b9f991c607937f05",
+          "size": 8788
+        },
+        {
+          "path": "references/OUTPUT_TEMPLATE_MAIN.md",
+          "sha256": "8374c24ac3ceda1ae3087a0543951670bc91065d4664b5cc835b0cb271aef72b",
+          "size": 4679
+        },
+        {
+          "path": "references/OUTPUT_TEMPLATE_MAPPING.md",
+          "sha256": "9d6afbc89217b5055d87c723000c50e1e7e5546d8fbbabfbb048f5e1640a4bc5",
+          "size": 3082
+        },
+        {
+          "path": "references/OUTPUT_TEMPLATE_README.md",
+          "sha256": "db07f2e1d7cbb982c3823bdba9517411ac9e2aa3f0f11d38228200708c3c7184",
+          "size": 4270
+        },
+        {
+          "path": "references/SESSION_AUTH.md",
+          "sha256": "6c7d2a058f5829ab682f503519a71c7feca150246333b213e63df080969c1c9f",
+          "size": 10215
+        },
+        {
+          "path": "references/SHIRO.md",
+          "sha256": "5cd662b6218d5301c6f363397c5c6cd1bbc9c07b012901c862603e5ed892d354",
+          "size": 9713
+        },
+        {
+          "path": "references/SPRING_SECURITY.md",
+          "sha256": "c6ca3dcaae924ea4f321a15fc84ed3080681456b3c85c3a9d7d68318d9d7893a",
+          "size": 8787
+        },
+        {
+          "path": "references/URI_PARSING_BYPASS.md",
+          "sha256": "f433ebe3d62278de80cd840e6598396052b1f643e51dd99137232094dac3fbd3",
+          "size": 9242
+        },
+        {
+          "path": "references/VERSION_VULNS.md",
+          "sha256": "476dc097110bd81187cc9c5f59b68cdde7c7be4ad8dc2d1fb60686470c87e0aa",
+          "size": 13182
+        },
+        {
+          "path": "references/VULNERABILITY_CHECKLIST.md",
+          "sha256": "57543452c40f19438febd56cc7f96fe04ae4158376aa7ed299cf90a9ab215bce",
+          "size": 7184
+        }
+      ]
+    },
+    {
+      "name": "js-reverse",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "d43cfdb37943ec8bf00189306a5b6e8a75f7e01d9654af5ce57d43875d82f19e",
+          "size": 19118
+        },
+        {
+          "path": "references/anti-debug-and-risk-branches.md",
+          "sha256": "0d705c78e58014b1f806a5773f47c12cd93c0bee7494b64d1de3029c273c2f4a",
+          "size": 4338
+        },
+        {
+          "path": "references/anti-patterns.md",
+          "sha256": "4a7701f45a04b939cfa329e69c7c72658f834d1975e6da0676c32ab23da0652c",
+          "size": 7951
+        },
+        {
+          "path": "references/ast-deobfuscation-playbook.md",
+          "sha256": "9fb1c44b2cad1167f22ade35d07242b7cb823b973e439b9c04a9099405e5f591",
+          "size": 2568
+        },
+        {
+          "path": "references/crypto-entry-locating.md",
+          "sha256": "b2afe6f69d3f14f5435fc04fba491c86bc6fc1f265ed4f1bc6d54056f5f9acf9",
+          "size": 2704
+        },
+        {
+          "path": "references/equivalence-and-validation.md",
+          "sha256": "2c67dbab9557ecb085624d0ebf42c205a6ac6801088a4d15336e05f01de9a5d0",
+          "size": 3621
+        },
+        {
+          "path": "references/hook-and-boundary-patterns.md",
+          "sha256": "dd2a19515a8d3478d767177eac267390baa67f8365d4fc597526f39d2b9f13b9",
+          "size": 7154
+        },
+        {
+          "path": "references/jsvmp-and-ast.md",
+          "sha256": "17d00f29ad0de59abac3f1a28a5f4387e1ca71f8ae5ae427f407e3643c6ded2f",
+          "size": 8796
+        },
+        {
+          "path": "references/locate-workflow.md",
+          "sha256": "1f8cec46c0a7c7ed53910e38aac3992eb3d29ddebd098efc43c5112549630445",
+          "size": 4702
+        },
+        {
+          "path": "references/minimal-env-design.md",
+          "sha256": "a8089a941d0c39a3b3165ce483c4df1cda2b79792db60c73c0a62c4c892d795b",
+          "size": 4893
+        },
+        {
+          "path": "references/protocol-and-long-connection.md",
+          "sha256": "3fa9ac6a3e7f1a7553884578ebdc4b397f74110f940cbe4f0ea178a9312d57cf",
+          "size": 4465
+        },
+        {
+          "path": "references/recover-strategy.md",
+          "sha256": "42a65a9759e58d233db53d0c74a1bfe4dd5be9c502a892de9ffa7e7adf666f23",
+          "size": 5834
+        },
+        {
+          "path": "references/request-chain-recording.md",
+          "sha256": "d7654380331a6fa6bda16212a1bffc523d8908bcff114ad837b79284776859bd",
+          "size": 7912
+        },
+        {
+          "path": "references/rs-collection-and-two-hop-routing.md",
+          "sha256": "6f146d2b2eb329f3049b4dd1f612c8a68c41615c8386487b385b54ec7414dea0",
+          "size": 3233
+        },
+        {
+          "path": "references/rs-recovery-anchors.md",
+          "sha256": "88122ce72a99bfe2bfa0d8afeebf9a0204862cd4890c0f12df3de6679480c668",
+          "size": 3169
+        },
+        {
+          "path": "references/rs-runtime-and-basearr-fit.md",
+          "sha256": "eec3ba35d249d58c3501e77ba0b01971ece8c635661002df2cc7888425b4aa96",
+          "size": 4013
+        },
+        {
+          "path": "references/runtime-diagnosis.md",
+          "sha256": "ead4cff1488f0e6dd626b606d24fe548cab095ee8330a553f5171bd560970ce6",
+          "size": 5641
+        },
+        {
+          "path": "references/sdenv-fit-check-and-routing.md",
+          "sha256": "959ea4c6fc340f00d8dcc0a8347b03f867d3a75114e54d923e214ac1cdb9be4f",
+          "size": 3451
+        },
+        {
+          "path": "references/stage-handoff-protocol.md",
+          "sha256": "247e9d62994c9892def87be42f6bc9dbe66623582999b552d74125fda294f49d",
+          "size": 3676
+        },
+        {
+          "path": "references/wasm-worker-webpack.md",
+          "sha256": "cbcae5faa93ae3433bacf3d43ad69426f7db182035bfbe0dd30d596bf887531a",
+          "size": 3593
+        },
+        {
+          "path": "scripts/js-automation/JsEnv_Dev.js",
+          "sha256": "9aa1ce5334886150258875ddb858902573d43b4ff3f5a008a430a275b4a9ee8c",
+          "size": 3460
+        },
+        {
+          "path": "scripts/js-automation/check_inputs.py",
+          "sha256": "e1cf9c5e49c2d0c9a7e1658095c2a33ab5b66f01bc63f5e7a6b2492287b637af",
+          "size": 2738
+        },
+        {
+          "path": "scripts/js-automation/emit_analysis_result.py",
+          "sha256": "2d17a35090fe83c346ff9a16a6b2e44ebcc06df8b4a83379d952f7f99503c9ac",
+          "size": 5293
+        },
+        {
+          "path": "scripts/js-automation/emit_burp_doc.py",
+          "sha256": "9f170a404c3c1f6395780b36d05e8aae32a4be4a29c5187190bca09fbd69ffd6",
+          "size": 3079
+        },
+        {
+          "path": "scripts/js-automation/emit_flask_proxy.py",
+          "sha256": "c585661b0aacf580aad1bafcb498353f712b42f9c501cc1632efe27276291bd8",
+          "size": 4846
+        },
+        {
+          "path": "scripts/js-automation/emit_jsrpc_stub.py",
+          "sha256": "89f509b628e10d58fa4a2529b4c95d30324fb639ab68ddaf7a70a3fc98cb9d90",
+          "size": 6403
+        },
+        {
+          "path": "scripts/js-automation/update_evolution_library.py",
+          "sha256": "d71336683f12a7d1248732b782879f0357cc1b12cc80e63bf2c5dce877146db8",
+          "size": 23532
+        },
+        {
+          "path": "scripts/js-automation/validate_artifacts.py",
+          "sha256": "930b9eea738be2f13766f6b01f25a4eba6a42eb4e091ef1b1761f9bc66ec32ff",
+          "size": 12713
+        }
+      ]
+    },
+    {
+      "name": "nuclei-scan",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "2947618a219222cd515ed89c25163ad0b19e027ac092e7dd5e5b10e905341730",
+          "size": 10473
+        },
+        {
+          "path": "reference.md",
+          "sha256": "0637e4d12f8d1648a699a2c9b76c31da07e83fee09954198adbb4bf4b70924d0",
+          "size": 5618
+        }
+      ]
+    },
+    {
+      "name": "pivot-tunnel",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "3eb3a336e4a8e708761f0c8ef0d03b9c5d346daf317e1a92c8a4d7c3c5e61708",
+          "size": 5170
+        }
+      ]
+    },
+    {
+      "name": "playwright-cli",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "6e446321788125e891e382eabfff493746250ae95004cfd498820c38534dba6f",
+          "size": 13024
+        },
+        {
+          "path": "references/element-attributes.md",
+          "sha256": "f9ccaf85f43b7fa522a48ece60e3f18f10d43cb509ebd48a010eefbd0cd4f47a",
+          "size": 688
+        },
+        {
+          "path": "references/playwright-tests.md",
+          "sha256": "8da5c537cf6335c1e7590d5418b9a68c9007fd5851aa58331530e09f6ec06b78",
+          "size": 1729
+        },
+        {
+          "path": "references/request-mocking.md",
+          "sha256": "f1f6e6360309394bd457e1a9f78a66b1abd016a29d463a1e1215f168458a6fcd",
+          "size": 2269
+        },
+        {
+          "path": "references/running-code.md",
+          "sha256": "511fab7eab47171768d9f73048febe99fcbf6c7d9311984f9abeb2759ae47c07",
+          "size": 5883
+        },
+        {
+          "path": "references/session-management.md",
+          "sha256": "32727436c51ca8a105eeabf8db958e4483acb23dd7f6ac4ceade16f26e940b5b",
+          "size": 5896
+        },
+        {
+          "path": "references/storage-state.md",
+          "sha256": "463a013d7f895773235f324c3adeaa261426269e5c55b194e64fa81ccb12bd79",
+          "size": 5473
+        },
+        {
+          "path": "references/test-generation.md",
+          "sha256": "14a665bab9c65d222365b18f8cd4645aa0e7c5915d0bb6ea241cfcfa6936f1b1",
+          "size": 16711
+        },
+        {
+          "path": "references/tracing.md",
+          "sha256": "678d3e9ad0d03349315cb0a097905e3708530d8e03d66f33a2040a7b6b8b44a8",
+          "size": 3579
+        },
+        {
+          "path": "references/video-recording.md",
+          "sha256": "3eeb4634a62101ea5659f084439f48e8131748524d71d0eaf95bc0b2fa758096",
+          "size": 5530
+        }
+      ]
+    },
+    {
+      "name": "scopesentry",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "9f292c9d6ad740e8f8e4d8c2bfceafc3e78cd99dddc02f7578eafeff24504097",
+          "size": 17528
+        }
+      ]
+    },
+    {
+      "name": "web-business-logic",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "a338ca0c4bf5ed3cbf8ab1a3602645d604b5ee5350f8134d0d662a52932299f4",
+          "size": 3153
+        }
+      ]
+    },
+    {
+      "name": "web-command-injection",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "4eff4ad70ec5f5d5e8be8db70280c987aa70fd0a79bf5d903e4fad348f11ff16",
+          "size": 3398
+        }
+      ]
+    },
+    {
+      "name": "web-deserialization",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "2a636e117ed3dc6e89a8a164250125d502e59e248c3b1ea82e0a1eb4e19924cd",
+          "size": 4607
+        }
+      ]
+    },
+    {
+      "name": "web-file-upload",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "1402aded9e534062c2b745c389ff1e17fd17ab0722fc67a276a7e3a476d2434d",
+          "size": 4288
+        }
+      ]
+    },
+    {
+      "name": "web-graphql",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "0811cc24c90f3b4a17a581a197530c995ac3c9038e421c3bb17b89786b03284c",
+          "size": 3640
+        }
+      ]
+    },
+    {
+      "name": "web-idor",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "2b57e31db9a09aa5f51094da1a200336d4e4b859adf1bfde2897a69f4019d4c5",
+          "size": 4041
+        }
+      ]
+    },
+    {
+      "name": "web-open-redirect",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "f011a3eed7c101eb6f0701658d7b797ef3cc3d1c8e07fc427a57ae7b440f5a64",
+          "size": 3223
+        }
+      ]
+    },
+    {
+      "name": "web-parameter-pollution",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "5dc849bebdce7a56c7d55650cd7473b70ac3e82a5bb0f1b2bff854e7d10ebd48",
+          "size": 3039
+        }
+      ]
+    },
+    {
+      "name": "web-race-condition",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "e1548eddd12aa6e3734245f9c09860bb0ea377535536acd7662e88f1f10d1acf",
+          "size": 3753
+        }
+      ]
+    },
+    {
+      "name": "web-request-smuggling",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "abdaaba85e0cf9da5c4ad8b9431c68bef0ae1360240d9021b9268adac52d587b",
+          "size": 3889
+        }
+      ]
+    },
+    {
+      "name": "web-sqli",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "f6db9bf435feeac157cf6980ec5dd3578afc9f17396de7566f15813e7f1d9da4",
+          "size": 5568
+        }
+      ]
+    },
+    {
+      "name": "web-ssrf",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "7e7f9b79a8b75207aa59915dbe0114eba7a3918b09f889bbec32dda2bed13d13",
+          "size": 4635
+        }
+      ]
+    },
+    {
+      "name": "web-ssti",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "02cce554cb927ba0b876b8ea3fc8e96f3fc9429c60fb299a6f71e6bef21feaa0",
+          "size": 4180
+        }
+      ]
+    },
+    {
+      "name": "web-waf-bypass",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "445186a576e307f41c17a444cd12a2e7bdc9a103f0896f31744b4a02828ab362",
+          "size": 3999
+        }
+      ]
+    },
+    {
+      "name": "web-xss",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "9be45dc6560044f781bef9b013eeae465765eee15641b2156c946c6c386031ac",
+          "size": 4344
+        }
+      ]
+    },
+    {
+      "name": "web-xxe",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "cd7ee0c674bdc2274d568f477d37ed6068a94c5c17b62150fa51bc23c9d30331",
+          "size": 3476
+        }
+      ]
+    }
+  ]
+}

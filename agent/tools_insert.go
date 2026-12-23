@@ -737,6 +737,9 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// Web attack primitives: one arbitrary request, one two-identity diff,
 		// one parameter probe. They share WebFetch's proxy/gate/capture path.
 		t.httpRequest(), t.authzDiff(), t.paramProbe(),
+		// Hidden-parameter discovery: the Arjun-style baseline/chunk/confirm
+		// loop, native Go so it shares the recording proxy and identity.
+		t.paramDiscover(),
 		// Race and upload probes: one bounded concurrent replay and one
 		// multipart marker upload, both through the same recording path.
 		t.raceProbe(), t.uploadProbe(),
@@ -747,7 +750,15 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.httpIdentity(), t.httpLogin(),
 		// JWT decode + configuration risks: alg=none, kid/jku/x5u, expiry and
 		// a small HS* weak-secret dictionary. No network, no token modification.
-		t.jwtInspect(),
+		t.jwtInspect(), t.jwtForge(),
+		// GraphQL exposure checks: introspection, IDE, GET mutation, suggestions,
+		// tracing and a bounded alias batch.
+		t.graphQLAudit(),
+		// OAuth authorize-endpoint configuration checks.
+		t.oauthProbe(),
+		// Historical URL collection from archive providers through the worker's
+		// pinned gau binary; the output feeds param_discover/ffuf.
+		t.urlHistory(),
 		// Client-side surface extraction: page/JS -> endpoints, params, source
 		// maps and secret leads, all through the recording proxy and gate.
 		t.jsSurface(),
@@ -807,13 +818,17 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.lootAdd(), t.lootList(), t.lootGet(),
 		t.sessionAdd(), t.sessionList(), t.sessionUpdate(),
 		t.pivotAdd(), t.pivotList(), t.pivotGet(),
+		// Heavy exploit helpers: pinned worker CLIs for command injection, SSTI and
+		// Java/PHP payload generation. They are separate from the light native
+		// tools because their worker image is the only place they can run.
+		t.commixScan(), t.sstiScan(), t.javaPayload(), t.phpPayload(),
 		// Web shell ledger: the foothold a web-only engagement actually holds —
 		// URL, material, shell type, liveness — instead of a line in the transcript.
 		t.webshellAdd(), t.webshellList(), t.webshellStatus(),
 		// Payload shelf and getshell chains: what to send on this stack, and the
 		// ledger of what already worked here. arsenal_record is what makes the
 		// second run against a box start from this engagement's history.
-		t.arsenalSearch(), t.arsenalRecord(), t.arsenalList(), t.chainPlan(), t.chainRun(),
+		t.arsenalSearch(), t.arsenalRecord(), t.arsenalList(), t.chainPlan(), t.chainRun(), t.chainReplay(),
 		t.authzRecord(), t.authzMatrix(),
 		// Protocol evidence: a claim that rests on an SMB/LDAP/Kerberos/DB
 		// exchange has no HTTP snapshot to cite, so the capture itself becomes the

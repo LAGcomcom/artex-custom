@@ -163,6 +163,14 @@ func containerWorkdir(taskDir, workingDir string) string {
 // In ARTEX_SANDBOX=required mode it fails closed (no local fallback) and notifies
 // OnUnavailable when the runner cannot be reached so the engine pauses the task.
 func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeoutMS int, env []string) (sandbox.ExecResponse, error) {
+	return ExecInSandboxWithScope(ctx, argv, workingDir, timeoutMS, env, nil)
+}
+
+// ExecInSandboxWithScope is ExecInSandbox plus a fixed set of extra egress
+// domains for one command. Callers use it for tools that legitimately need a
+// public data source (for example gau's archive APIs); the list is code-owned,
+// not model-supplied, and is merged with the task's current scope.
+func ExecInSandboxWithScope(ctx context.Context, argv []string, workingDir string, timeoutMS int, env []string, extraDomains []string) (sandbox.ExecResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return sandbox.ExecResponse{}, err
 	}
@@ -186,12 +194,16 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		}
 		return sandbox.ExecResponse{}, err
 	}
+	scopeDomains := info.ScopeDomains
+	if len(extraDomains) > 0 {
+		scopeDomains = append(append([]string{}, scopeDomains...), extraDomains...)
+	}
 	req := sandbox.ExecRequest{
 		Argv:         argv,
 		Workdir:      containerWorkdir(info.TaskDir, workingDir),
 		TimeoutMS:    timeoutMS,
 		Env:          sandbox.FilterPanelEnv(env),
-		ScopeDomains: info.ScopeDomains,
+		ScopeDomains: scopeDomains,
 		ScopeCIDRs:   info.ScopeCIDRs,
 		DenyRules:    info.DenyRules,
 		Capture:      sandboxCapture(ex),

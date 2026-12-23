@@ -209,8 +209,20 @@ func buildBackend() (sandbox.Backend, error) {
 		}
 		log.Printf("[runner] backend=kubernetes namespace=%s claim=%s", b.Namespace(), cfg.DataClaim)
 		return b, nil
+	case sandbox.BackendNative:
+		cfg, err := sandbox.NativeConfigFromEnv()
+		if err != nil {
+			return nil, err
+		}
+		b, err := sandbox.NewNativeBackend(cfg)
+		if err != nil {
+			return nil, err
+		}
+		log.Printf("[runner] backend=native workspace=%s state=%s isolation=%s",
+			cfg.WorkspaceRoot, cfg.StateRoot, sandbox.NativeIsolationName())
+		return b, nil
 	default:
-		return nil, fmt.Errorf("invalid %s=%q (want %q or %q)", sandbox.EnvRunnerBackend, kind, sandbox.BackendDocker, sandbox.BackendKubernetes)
+		return nil, fmt.Errorf("invalid %s=%q (want %q, %q or %q)", sandbox.EnvRunnerBackend, kind, sandbox.BackendDocker, sandbox.BackendKubernetes, sandbox.BackendNative)
 	}
 }
 

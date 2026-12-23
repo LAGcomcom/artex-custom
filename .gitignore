@@ -85,8 +85,26 @@ benchmark-results/
 /.build/
 /.local-deploy/
 
+# local registry/OCI scratch output
+/token.json
+/headers.txt
+/manifest.json
+
 # local test/build logs
 /*.log
 
 # generated reverse-workflow analysis output
 /skills-disabled/reverse-workflow/scripts/auto_analysis/
+
+# local tools slot: binaries/data/cache stay local; README, .gitkeep and EXAMPLE.json are tracked
+!/data/
+/data/*
+!/data/tools/
+data/tools/**
+!/data/tools/README.md
+!/data/tools/bin/
+!/data/tools/data/
+!/data/tools/cache/
+!/data/tools/manifests/
+!/data/tools/**/.gitkeep
+!/data/tools/manifests/EXAMPLE.json

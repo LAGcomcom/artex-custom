@@ -647,6 +647,14 @@ export default function FindingsPage() {
         dispatch({ type: "selection/cleared" });
         const label = statusMeta("finding", next).label;
         toast.success(t('Marked {count} findings as "{label}"', { count: r.updated, label }));
+        if (r.refused?.length) {
+          toast.error(
+            t("{count} findings not confirmed: {reason}", {
+              count: r.refused.length,
+              reason: r.refused[0].reason,
+            }),
+          );
+        }
         void loadFlat();
         if (view === "asset") void loadAssetTree();
         api

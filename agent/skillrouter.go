@@ -1,11 +1,9 @@
 package agent
 
 import (
-	"fmt"
 	"math"
 	"sort"
 	"strings"
-	"unicode/utf8"
 )
 
 // Skill Router: choose which of an agent's visible skills applies to the intent
@@ -227,56 +225,24 @@ func (r *SkillRouter) Rank(q SkillQuery, k int) []SkillMatch {
 // RenderSkillBlock renders the routing decision for the system prompt. Top-1 gets
 // its instructions inline (bounded); the rest are one-line alternatives. Returns
 // "" when nothing matched, so a worker with no matching skill is unchanged.
+//
+// The body is rendered through RenderSkillBlockWithBudget so the prompt cost is
+// bounded by the same default budget the worker accounting uses.
 func RenderSkillBlock(matches []SkillMatch) string {
-	if len(matches) == 0 {
-		return ""
-	}
-	top := matches[0]
-	var b strings.Builder
-	b.WriteString("\n\n[Skill selected for this intent — follow its procedure; where the skill and your own plan disagree, the skill wins]\n")
-	fmt.Fprintf(&b, "Skill: %s", top.Meta.Name)
-	if top.Meta.SuccessCheck != "" {
-		fmt.Fprintf(&b, " (proof: %s)", top.Meta.SuccessCheck)
-	}
-	b.WriteString("\n\n")
-	body := strings.ReplaceAll(top.Meta.Body, "${SKILL_DIR}", top.Meta.Dir)
-	body = strings.ReplaceAll(body, "{SKILL_DIR}", top.Meta.Dir)
-	b.WriteString(clipSkillBody(body))
-	if len(matches) > 1 {
-		b.WriteString("\n\n[Other skills that may apply — load with the Skill tool if the selected one does not fit]\n")
-		for _, m := range matches[1:] {
-			fmt.Fprintf(&b, "- %s: %s\n", m.Meta.Name, firstSentence(m.Meta.Description))
-		}
-	}
-	b.WriteString("\n[End skill block]")
-	return b.String()
+	block, _ := RenderSkillBlockWithBudget(matches, DefaultSkillPromptBudget())
+	return block
 }
 
 // BlockForIntent is the worker-side convenience: rank, then render.
 func (r *SkillRouter) BlockForIntent(q SkillQuery) string {
-	return RenderSkillBlock(r.Rank(q, 3))
+	block, _ := r.BlockForIntentWithStats(q)
+	return block
 }
 
+// clipSkillBody keeps the historical helper signature for callers and tests;
+// the implementation lives in clipSkillBodyBudget so both paths stay identical.
 func clipSkillBody(body string) string {
-	body = strings.TrimSpace(body)
-	if body == "" {
-		return "(skill body is empty)"
-	}
-	// Truncate on a rune boundary, never in the middle of a UTF-8 code point,
-	// while keeping the byte ceiling (runes can be up to 4 bytes each).
-	if len(body) > skillRouterMaxBodyBytes {
-		cut := skillRouterMaxBodyBytes
-		for cut > 0 && !utf8.RuneStart(body[cut]) {
-			cut--
-		}
-		body = body[:cut]
-	}
-	lines := strings.Split(body, "\n")
-	if len(lines) > skillRouterMaxBodyLines {
-		lines = lines[:skillRouterMaxBodyLines]
-		body = strings.Join(lines, "\n") + "\n… (truncated; load the full skill with the Skill tool)"
-	}
-	return body
+	return clipSkillBodyBudget(body, skillRouterMaxBodyBytes, skillRouterMaxBodyLines)
 }
 
 func firstSentence(s string) string {

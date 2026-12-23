@@ -1,0 +1,7 @@
+{
+  "name": "example",
+  "entrypoint": "bin\\example.exe",
+  "version": "",
+  "sha256": "",
+  "notes": "占位示例：复制为 <工具名>.json 并填写实际信息。"
+}

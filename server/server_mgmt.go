@@ -32,6 +32,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/skillpack"
 	"github.com/Autumn-27/artex/notify"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/skill"
@@ -1644,20 +1645,26 @@ func (s *Server) fsUploadSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	lockedSkill, err := lockedSkillFromEntries(entriesAll, name)
+	if err != nil {
+		writeErr(w, 400, "invalid skills.lock.json: "+err.Error())
+		return
+	}
+
 	dirCP, err := resolveSkillDir(s.skillDir, name)
 	if err != nil {
 		writeErr(w, 400, "invalid path")
 		return
 	}
-	skillPath := filepath.Join(s.skillDir, name)
 	overwrite := r.URL.Query().Get("overwrite") == "true"
 	if dirCP.exists && !overwrite {
 		writeErr(w, 409, "skill already exists: "+name+" (retry after confirming if you want to overwrite)")
 		return
 	}
 
-	// extract into a temp dir first, then atomically swap in — a bad entry aborts
-	// the whole upload without leaving a half-written skill.
+	// Extract into a temp dir first, then let skillpack.Commit do the atomic
+	// swap with a rollback copy — a bad entry aborts the whole upload without
+	// leaving a half-written skill or losing the previous version.
 	_ = os.MkdirAll(s.skillDir, 0o755)
 	tmp, err := os.MkdirTemp(s.skillDir, ".upload-*")
 	if err != nil {
@@ -1672,6 +1679,12 @@ func (s *Server) fsUploadSkill(w http.ResponseWriter, r *http.Request) {
 		f := e.f
 		// only files under the skill root; skip anything outside it.
 		if prefix != "" && !strings.HasPrefix(e.name, prefix) {
+			continue
+		}
+		// A root-level lock is archive metadata, not part of the skill body;
+		// do not copy it into the staged directory or VerifySkill would report
+		// it as an extra file.
+		if prefix == "" && e.name == skillpack.ManifestName {
 			continue
 		}
 		rel := strings.TrimPrefix(e.name, prefix)
@@ -1724,15 +1737,55 @@ func (s *Server) fsUploadSkill(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "SKILL.md missing after extraction")
 		return
 	}
-
-	if overwrite {
-		_ = os.RemoveAll(skillPath)
+	if lockedSkill != nil {
+		report := skillpack.VerifySkill(tmp, *lockedSkill)
+		if !report.OK {
+			b, _ := json.Marshal(report)
+			writeErr(w, 400, "staged skill does not match skills.lock.json: "+string(b))
+			return
+		}
 	}
-	if err := os.Rename(tmp, skillPath); err != nil {
+
+	res, err := skillpack.Commit(s.skillDir, name, tmp, skillpack.CommitOptions{Overwrite: overwrite})
+	if err != nil {
+		if errors.Is(err, skillpack.ErrExists) {
+			writeErr(w, 409, "skill already exists: "+name+" (retry after confirming if you want to overwrite)")
+			return
+		}
 		writeErr(w, 500, "installation failed: "+err.Error())
 		return
 	}
-	writeJSON(w, 201, map[string]any{"name": name, "files": entries})
+	out := map[string]any{"name": name, "files": entries, "replaced": res.Replaced}
+	if len(res.Warnings) > 0 {
+		out["warnings"] = res.Warnings
+	}
+	writeJSON(w, 201, out)
+}
+
+// lockedSkillFromEntries returns the optional skill entry from a root-level
+// skills.lock.json inside an upload archive. A lock file is a contract: if the
+// archive carries one but does not list the skill being installed, the upload
+// is rejected rather than silently installing unverified bytes.
+func lockedSkillFromEntries(entries []skillZipEntry, name string) (*skillpack.Skill, error) {
+	for _, e := range entries {
+		if path.Dir(e.name) != "." || path.Base(e.name) != skillpack.ManifestName {
+			continue
+		}
+		raw, err := readZipEntry(e.f)
+		if err != nil {
+			return nil, err
+		}
+		m, err := skillpack.Parse(raw)
+		if err != nil {
+			return nil, err
+		}
+		s, ok := skillpack.Find(m, name)
+		if !ok {
+			return nil, fmt.Errorf("skill %q is not listed in %s", name, skillpack.ManifestName)
+		}
+		return &s, nil
+	}
+	return nil, nil
 }
 
 // readZipEntry reads a single entry's bytes (capped). Takes the *zip.File rather than

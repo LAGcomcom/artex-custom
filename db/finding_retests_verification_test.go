@@ -40,9 +40,9 @@ func verificationOf(t *testing.T, d *DB, fid int64) (status string, poe int, not
 func TestRetestReproducedVerifiesUnverifiedFinding(t *testing.T) {
 	d, fid := retestDB(t)
 	runRetest(t, d, fid, "reproduced", "still exploitable with the original PoC", "completed")
-	status, _, note := verificationOf(t, d, fid)
-	if status != VerificationVerified || !strings.Contains(note, "retest") || !strings.Contains(note, "reproduced") {
-		t.Fatalf("verification after reproduced: status=%s note=%q", status, note)
+	status, poe, note := verificationOf(t, d, fid)
+	if status != VerificationVerified || poe < 3 || !strings.Contains(note, "retest") || !strings.Contains(note, "reproduced") {
+		t.Fatalf("verification after reproduced: status=%s poe=%d note=%q", status, poe, note)
 	}
 }
 

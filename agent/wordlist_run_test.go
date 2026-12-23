@@ -119,6 +119,35 @@ func TestWordlistRunWritesVerifiableArtifact(t *testing.T) {
 	}
 }
 
+func TestResolveWordlistPathMapsWorkerSkillRoot(t *testing.T) {
+	skills := filepath.Join(t.TempDir(), "skills")
+	wordlists := filepath.Join(skills, "api-recon", "wordlists")
+	if err := os.MkdirAll(wordlists, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	api := filepath.Join(wordlists, "api.txt")
+	if err := os.WriteFile(api, []byte("login\nadmin\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ARTEX_SKILL_DIR", skills)
+	t.Setenv("ARTEX_WORKER_SKILL_ROOT", "")
+
+	runDir := filepath.Join(t.TempDir(), "tasks", "1", "i2")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := resolveWordlistPath(runDir, "/app/skills/api-recon/wordlists/api.txt")
+	if err != nil {
+		t.Fatalf("worker skill wordlist should resolve to the panel skill dir: %v", err)
+	}
+	if !strings.EqualFold(filepath.Clean(got), filepath.Clean(api)) {
+		t.Fatalf("resolved %q, want %q", got, api)
+	}
+	if _, err := resolveWordlistPath(runDir, "/app/skills/api-recon/scripts/api.txt"); err == nil {
+		t.Fatal("a skill script path must not be accepted as a wordlist root")
+	}
+}
+
 func TestWithinDirCanonicalizesSymlinkedRoot(t *testing.T) {
 	base := t.TempDir()
 	real := filepath.Join(base, "real")

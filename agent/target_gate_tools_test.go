@@ -18,7 +18,7 @@ func TestDomainToolsDeclareNoTarget(t *testing.T) {
 	}
 	// These built-ins do make network requests; they must be scanned, not
 	// exempted, so the gate can pin/approve the URL they name.
-	networkTools := map[string]bool{"http_request": true, "authz_diff": true, "param_probe": true, "race_probe": true, "upload_probe": true, "waf_fingerprint": true, "http_login": true, "js_surface": true, "openapi_ingest": true, "harvest": true, "authz_sweep": true, "chain_run": true, "wordlist_run": true}
+	networkTools := map[string]bool{"http_request": true, "authz_diff": true, "param_probe": true, "param_discover": true, "graphql_audit": true, "oauth_probe": true, "race_probe": true, "upload_probe": true, "waf_fingerprint": true, "http_login": true, "js_surface": true, "openapi_ingest": true, "harvest": true, "authz_sweep": true, "chain_run": true, "chain_replay": true, "wordlist_run": true, "url_history": true, "commix_scan": true, "ssti_scan": true}
 	input := []byte(`{"summary":"probe https://app.example.com/login","items":[{"url":"https://app.example.com:8443/","ip":"203.0.113.7"}],` +
 		`"poc":"curl -sk https://app.example.com/ -x http://127.0.0.1:8080","scope":"203.0.113.0/24"}`)
 	if targets := intercept.ExtractTargets("a_tool_the_gate_does_not_know", input); len(targets) == 0 {

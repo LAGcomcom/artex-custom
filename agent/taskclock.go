@@ -101,6 +101,16 @@ func SeedIntentBudget(taskTimeoutSeconds int, workerRunTimeout time.Duration) ti
 	return capDur
 }
 
+// FinalPlannerRoundBudget is the wall-clock budget of the coordinator-driven
+// terminal planner round. That round runs *after* the task deadline, so
+// clampMaxDuration would hand it the 1s floor and every tool call it makes
+// would start on an already-expired context — including prove_goal's evidence
+// verification, which then fails closed with "context deadline exceeded" and
+// leaves genuinely proven goals open at wrap-up. The final round is bounded by
+// this fixed budget instead: long enough for verification round-trips, short
+// enough that a stuck settlement cannot keep a task alive.
+const FinalPlannerRoundBudget = 4 * time.Minute
+
 // clampMaxDuration folds a task deadline into a run's own wall-clock budget.
 //   - ownBudget = the agent's own run_seconds (0 = unlimited).
 //   - Returns eff = the MaxDuration to use (floored at 1s so we never pass ≤0, which

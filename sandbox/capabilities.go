@@ -14,6 +14,15 @@ import (
 	"time"
 )
 
+// NativeToolProbe is one tool the native capability probe found, either in the
+// configured tool directory or on the host PATH.
+type NativeToolProbe struct {
+	Name      string `json:"name"`
+	Path      string `json:"path,omitempty"`
+	Source    string `json:"source"`
+	Available bool   `json:"available"`
+}
+
 // WorkerCapabilities is the runtime truth about the image a task worker runs.
 // It is produced by probing an actual container from the same image, never by a
 // static table: the code-side command list drifted from the deployed image once
@@ -36,6 +45,20 @@ type WorkerCapabilities struct {
 	Details        map[string]string `json:"details,omitempty"`
 	ProbedAt       time.Time         `json:"probed_at,omitempty"`
 	Error          string            `json:"error,omitempty"`
+
+	// Native-only fields. Docker and Kubernetes probes leave them zero, so
+	// omitempty keeps their capability JSON unchanged.
+	HomeMode     string            `json:"home_mode,omitempty"`
+	ProxyMode    string            `json:"proxy_mode,omitempty"`
+	ToolDir      string            `json:"tool_dir,omitempty"`
+	ToolDirReady bool              `json:"tool_dir_ready,omitempty"`
+	DiskLimitMB  int               `json:"disk_limit_mb,omitempty"`
+	Tools        []NativeToolProbe `json:"tools,omitempty"`
+	// PtySupported reports whether Exec with Pty=true attaches a real
+	// pseudo-terminal on this backend. The native probe fills it per platform;
+	// Docker and Kubernetes probes leave it false, so omitempty keeps their
+	// capability JSON unchanged.
+	PtySupported bool `json:"pty_supported,omitempty"`
 }
 
 // CapabilityProbeVersion is part of the cache key: a changed probe script
@@ -51,7 +74,7 @@ func ProbeCommands() []string {
 		"ffuf", "subfinder", "katana", "dnsx", "naabu", "sqlmap", "nikto",
 		"whatweb", "wafw00f", "dalfox", "node", "npm", "npx", "playwright-cli",
 		"java", "jar", "go", "ruby", "php", "dotnet", "jwt_tool", "kiterunner",
-		"ysoserial", "phpggc", "bbot", "tmux", "file", "perl", "dig", "unzip",
+		"ysoserial", "phpggc", "gau", "commix", "sstimap", "bbot", "tmux", "file", "perl", "dig", "unzip",
 	}
 }
 
@@ -77,6 +100,10 @@ func ProbePaths() []string {
 		"/opt/nuclei-templates",
 		"/opt/sqlmap/sqlmap.py",
 		"/opt/nikto/program/nikto.pl",
+		"/opt/commix/commix.py",
+		"/opt/sstimap/sstimap.py",
+		"/opt/ysoserial/ysoserial.jar",
+		"/opt/phpggc",
 		"/usr/local/bin/nmap",
 		"/workspace",
 	}

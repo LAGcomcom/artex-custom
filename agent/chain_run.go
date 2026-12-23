@@ -31,7 +31,7 @@ func (t *ToolSet) chainRun() actool.CoreTool {
 			"Every value this call is given or learns is remembered per (task, chain, target): redis CONFIG GET yields REDIS_DIR/REDIS_DB_FILE, mysql result columns yield MYSQL_VERSION/SECURE_FILE_PRIV/MYSQL_DATADIR/MYSQL_PLUGIN_DIR, and your own vars are kept. A later call (a resume, another round) continues without retyping them; vars passed now override the remembered ones and vars_from says which is which. "+
 			"A step whose probe needs USER/PASSWORD that were not supplied borrows the task's matching test account (see list_task_credentials) for that one step; passwords are never remembered. "+
 			"Use dry_run to see which steps are runnable before sending anything. Every call that actually sent a probe is recorded in the task's arsenal ledger automatically. "+
-			"Returns: {status, ran:[{step,do,protocol,method,url,status,ok,checks,preview,extracted}], stopped_at, reason, next, missing, vars, vars_from, credential_used, remembered, verify, record, recorded}. Status: completed | failed | manual | blocked | partial | dry_run.",
+			"Returns: {status, ran:[{step,do,protocol,method,url,status,ok,checks,preview,extracted}], stopped_at, reason, next, missing, vars, vars_from, credential_used, remembered, verify, record, recorded, trace}. Status: completed | failed | manual | blocked | partial | dry_run. trace.id can be passed to chain_replay for a safe, executor-free replay of the recorded steps.",
 		obj(map[string]any{
 			"chain_id":         str("the chain id from arsenal_search, e.g. actuator-to-shell"),
 			"target":           str("base URL or host to run against, e.g. http://10.0.0.9:8080"),
@@ -149,6 +149,8 @@ func (t *ToolSet) chainRun() actool.CoreTool {
 								if u, err := chainProbeURL(*s.Probe, a.Target, stepVars); err == nil {
 									brief["url"] = u
 								}
+							case "tool":
+								brief["tool"] = s.Probe.Tool
 							default:
 								if addr, err := s.Probe.TCPAddress(a.Target); err == nil {
 									brief["address"] = addr
@@ -253,6 +255,9 @@ func (t *ToolSet) chainRun() actool.CoreTool {
 			if status == "completed" {
 				out["note"] = "Every runnable step passed. The chain's own verify list still has to hold before the foothold is real; record it with " + plan.Record + "."
 			}
+			if tr := t.recordChainTrace(plan, a.Target, a.FromStep, status, reason, ran, vars); tr != nil {
+				out["trace"] = tr
+			}
 			if rec := t.recordChainRun(plan, a.Target, status, ran, reason); rec != nil {
 				out["recorded"] = rec
 			}
@@ -336,6 +341,8 @@ func chainArsenalID(chainID string) string {
 		return "tomcat-manager"
 	case "ssrf-to-internal":
 		return "ssrf"
+	case "jwt-to-admin":
+		return "jwt-weak"
 	}
 	return ""
 }

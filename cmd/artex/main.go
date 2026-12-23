@@ -26,6 +26,7 @@ import (
 	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/internal/skillpack"
 	"github.com/Autumn-27/artex/internal/vedascatalog"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/server"
@@ -106,6 +107,26 @@ func flagWasSet(name string) bool {
 		}
 	})
 	return set
+}
+
+// warnSkillLockDrift reports a stale or tampered skills.lock.json at startup.
+// It is intentionally a warning, not a hard failure: operators edit skills
+// during development and the lock is regenerated explicitly. A missing lock is
+// normal for legacy deployments.
+func warnSkillLockDrift(skillDir string) {
+	lockPath := filepath.Join(skillDir, skillpack.ManifestName)
+	report, err := skillpack.VerifyFile(skillDir, lockPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		slog.Warn("[skills] lock unavailable", "path", lockPath, "err", err)
+		return
+	}
+	if report.OK {
+		return
+	}
+	slog.Warn("[skills] lock drift", "path", lockPath, "issues", len(report.Issues), "checked_skills", report.CheckedSkills, "checked_files", report.CheckedFiles)
 }
 
 func run() int {
@@ -211,6 +232,7 @@ func run() int {
 	if abs, e := filepath.Abs(skillDir); e == nil {
 		skillDir = abs
 	}
+	warnSkillLockDrift(skillDir)
 	// JWT signing key directory (also holds secret.key, see server.NewManager).
 	keyDir := config.KeyDir()
 	// Proxies whose X-Forwarded-For the login rate limit reads; empty trusts none.

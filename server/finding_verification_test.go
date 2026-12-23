@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -288,5 +289,78 @@ func TestUpdateFindingReportScopedToOwningTask(t *testing.T) {
 	triggeredForeign := agent.WithSourceTasks(context.Background(), []int64{foreignID})
 	if msg, isErr = reportCall(t, s, triggeredForeign, f.NodeID, "## triggered foreign report", ""); !isErr || !strings.Contains(msg, "belongs to another task") {
 		t.Fatalf("triggered foreign update not refused: err=%v %q", isErr, msg)
+	}
+}
+
+// findingStatusCall drives patchFinding for one id the way the findings page does.
+func findingStatusCall(t *testing.T, s *Server, id int64, status string) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPatch, "/api/exploration/findings/"+strconv.FormatInt(id, 10), strings.NewReader(`{"status":"`+status+`"}`))
+	req.SetPathValue("id", strconv.FormatInt(id, 10))
+	s.patchFinding(rec, req)
+	return rec
+}
+
+// TestFindingConfirmationRequiresVerifiedReport is the confirmation gate:
+// status=confirmed is refused until update_finding_report has written the
+// detailed report and the S1 declaration passed the machine check (poe>=3 with
+// a verbatim quote from bound proof traffic).
+func TestFindingConfirmationRequiresVerifiedReport(t *testing.T) {
+	s, f, _ := verificationFixture(t, "proof")
+
+	// 1. No report has been written yet: refuse and say why.
+	w := findingStatusCall(t, s, f.FindingID, db.FindingConfirmed)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "no detailed report") {
+		t.Fatalf("no-report confirm: code=%d body=%s", w.Code, w.Body.String())
+	}
+
+	// 2. Report written but without poe_level/evidence_quotes: still unverified.
+	if msg, isErr := updateReport(t, s, f.NodeID, ""); isErr {
+		t.Fatalf("report write failed: %q", msg)
+	}
+	w = findingStatusCall(t, s, f.FindingID, db.FindingConfirmed)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "verification is unverified") {
+		t.Fatalf("unverified confirm: code=%d body=%s", w.Code, w.Body.String())
+	}
+
+	// 3. Verified declaration: confirmation succeeds and is persisted.
+	if msg, isErr := updateReport(t, s, f.NodeID, `,"poe_level":3,"evidence_quotes":["user admin: x7"]`); isErr || !strings.Contains(msg, "verification: verified") {
+		t.Fatalf("verified report failed: err=%v %q", isErr, msg)
+	}
+	w = findingStatusCall(t, s, f.FindingID, db.FindingConfirmed)
+	if w.Code != http.StatusOK {
+		t.Fatalf("verified confirm: code=%d body=%s", w.Code, w.Body.String())
+	}
+	stored, err := s.m.pg.GetFinding(f.FindingID)
+	if err != nil || stored == nil || stored.Status != db.FindingConfirmed {
+		t.Fatalf("stored status after confirm: %+v err=%v", stored, err)
+	}
+}
+
+// TestBulkFindingConfirmationRefusesUnverified proves the bulk path applies the
+// same gate per id instead of confirming the whole selection.
+func TestBulkFindingConfirmationRefusesUnverified(t *testing.T) {
+	s, f, _ := verificationFixture(t, "proof")
+	if msg, isErr := updateReport(t, s, f.NodeID, `,"poe_level":3,"evidence_quotes":["user admin: x7"]`); isErr {
+		t.Fatalf("verified report failed: %q", msg)
+	}
+	owner, err := s.m.pg.GetFinding(f.FindingID)
+	if err != nil || owner == nil || owner.TaskID == nil {
+		t.Fatalf("load owning finding: %v %+v", err, owner)
+	}
+	other, err := s.m.pg.AddFinding(*owner.TaskID, 0, "xss", "unverified one", "low", "summary", "", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"ids":[%d,%d],"status":"confirmed"}`, f.FindingID, other)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/exploration/findings/bulk-status", strings.NewReader(body))
+	s.bulkPatchFindingStatus(rec, req)
+	if rec.Code != http.StatusOK ||
+		!strings.Contains(rec.Body.String(), `"updated":1`) ||
+		!strings.Contains(rec.Body.String(), `"refused":[`) ||
+		!strings.Contains(rec.Body.String(), "no detailed report") {
+		t.Fatalf("bulk confirm: code=%d body=%s", rec.Code, rec.Body.String())
 	}
 }

@@ -45,8 +45,8 @@ func TestFindingWorkflowAutoHintToPlannerAndSetting(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { pg.SetBool(settingAgentTrafficBinding, false) })
-	if s.settingsPayload()[settingAgentTrafficBinding] != false {
-		t.Fatal("missing setting must default off")
+	if s.settingsPayload()[settingAgentTrafficBinding] != agentTrafficBindingDefault {
+		t.Fatal("missing setting must default to the shipped value")
 	}
 	seedServerEvidenceFlow(t, s, "handoff-proof", []byte("verified local proof"))
 	seedServerEvidenceFlow(t, s, "handoff-baseline", []byte("local baseline"))
@@ -57,6 +57,11 @@ func TestFindingWorkflowAutoHintToPlannerAndSetting(t *testing.T) {
 	}
 	bind := s.toolBindFindingTraffic()
 	input := map[string]any{"finding_id": initial.FindingID, "traffic_refs": []db.TrafficRef{{TrafficID: "handoff-baseline"}}}
+	// The Agent switch is off explicitly: the tool must refuse while binding is
+	// disabled (the shipped default is on, so this branch needs a stored false).
+	if err := pg.SetBool(settingAgentTrafficBinding, false); err != nil {
+		t.Fatal(err)
+	}
 	workflowCall(t, ctx, bind, input, true)
 	if r := request("PUT", "/api/settings", `{"agent_traffic_binding":true}`); r.Code != 200 {
 		t.Fatal(r.Code, r.Body)

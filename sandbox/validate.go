@@ -170,6 +170,12 @@ func ValidateExecRequest(req *ExecRequest) error {
 			return fmt.Errorf("%w: argv[%d] contains NUL byte", ErrBadRequest, i)
 		}
 	}
+	if len(req.Stdin) > MaxStdinBytes {
+		return fmt.Errorf("%w: stdin exceeds %d bytes", ErrBadRequest, MaxStdinBytes)
+	}
+	if req.Pty && req.Capture != nil {
+		return fmt.Errorf("%w: pty cannot be combined with capture", ErrBadRequest)
+	}
 	if req.TimeoutMS < 0 || req.TimeoutMS > MaxTimeoutMS {
 		return fmt.Errorf("%w: timeout_ms must be between 0 and %d", ErrBadRequest, MaxTimeoutMS)
 	}

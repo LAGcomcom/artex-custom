@@ -178,7 +178,7 @@ func platformToolResetsPoll(name string) bool {
 	case "SearchExtraTools", "ask_operator", "record_fact", "record_coverage",
 		"Skill", "TodoWrite", "knowledge_lookup",
 		"Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep",
-		"report_finding", "insert_assets", "report_planning_wait":
+		"report_finding", "insert_assets", "report_planning_wait", "chain_replay":
 		return true
 	default:
 		return false

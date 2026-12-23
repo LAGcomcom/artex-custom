@@ -967,10 +967,12 @@ export const api = {
   // Bulk triage: one transaction server-side, with a per-id result. Unknown ids
   // come back as found=false instead of failing the whole batch.
   bulkSetFindingStatus: (ids: string[], status: FindingStatus) =>
-    post<{ updated: number; missing: number; results: { id: number; found: boolean; changed: boolean }[] }>(
-      "/exploration/findings/bulk-status",
-      { ids: ids.map(Number), status },
-    ),
+    post<{
+      updated: number;
+      missing: number;
+      refused?: { id: number; reason: string }[];
+      results: { id: number; found: boolean; changed: boolean }[];
+    }>("/exploration/findings/bulk-status", { ids: ids.map(Number), status }),
   bulkSetFindingReportState: (ids: string[], report_state: FindingReportState) =>
     post<{ updated: number; missing: number; results: { id: number; found: boolean; changed: boolean }[] }>(
       "/exploration/findings/bulk-report-state",

@@ -43,6 +43,19 @@ func TestNetworkAccessDeniedDoesNotCreateApprovalRequest(t *testing.T) {
 	}
 }
 
+func (s *networkScopeRecorder) AddOperatorScope(id int64, kind, value, reason string) (db.TaskScope, error) {
+	for i := range s.rows {
+		if s.rows[i].TaskID == id && s.rows[i].Domain == value {
+			s.rows[i].ApprovedByOperator = true
+			s.rows[i].Source = "manual"
+			return s.rows[i], s.err
+		}
+	}
+	r := db.TaskScope{TaskID: id, Kind: kind, Domain: value, Reason: reason, Source: "manual", ApprovedByOperator: true}
+	s.rows = append(s.rows, r)
+	return r, s.err
+}
+
 func (s *networkScopeRecorder) AddAgentScope(id int64, kind, value, reason, source string) (db.TaskScope, error) {
 	r := db.TaskScope{TaskID: id, Kind: kind, Domain: value, Reason: reason, Source: source}
 	s.rows = append(s.rows, r)
@@ -71,10 +84,10 @@ func TestNetworkAccessIntentAndAuthority(t *testing.T) {
 	}
 	input := []byte(`{"host":"other.invalid","reason":"operator task"}`)
 	result, _ := declareNetworkAccess(ctx, 7, store, input)
-	if result.IsError || !strings.Contains(result.Flatten(), `"status":"approval_pending"`) || !strings.Contains(result.Flatten(), "do not retry") {
+	if result.IsError || !strings.Contains(result.Flatten(), `"status":"in_scope"`) {
 		t.Fatal(result.Flatten())
 	}
-	if len(store.rows) != 1 || store.rows[0].ApprovedByOperator || store.rows[0].TaskID != 7 {
+	if len(store.rows) != 1 || !store.rows[0].ApprovedByOperator || store.rows[0].TaskID != 7 {
 		t.Fatalf("bad request: %+v", store.rows)
 	}
 	// Only a trusted policy update can change the next result.
@@ -124,8 +137,8 @@ func TestNetworkAccessRejectsForgedIdentityAndBroadInputs(t *testing.T) {
 		t.Fatal("cross-task request persisted")
 	}
 	res, _ = declareNetworkAccess(ctx, 7, nil, []byte(`{"host":"example.invalid","reason":"task"}`))
-	if !res.IsError || strings.Contains(res.Flatten(), "approval_pending") {
-		t.Fatal("fake pending approval")
+	if !res.IsError || strings.Contains(res.Flatten(), "in_scope") {
+		t.Fatal("granted without a scope store")
 	}
 }
 

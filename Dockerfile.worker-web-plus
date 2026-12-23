@@ -1,0 +1,119 @@
+# ARTEX worker web-plus overlay.
+#
+# The base worker-web image is the deployment's normal Web toolchain. This
+# image adds only the heavy exploit helpers that are too large or too
+# specialised for every task: commix, SSTImap, ysoserial and phpggc, plus the
+# small gau binary used by url_history. It is selected with ARTEX_WORKER_IMAGE
+# for Web tasks; browser automation uses the separate worker-web-browser overlay
+# or the MCP Playwright container profile.
+FROM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS gau-build
+ARG GAU_VERSION=v2.2.4
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH:-amd64} \
+    go install github.com/lc/gau/v2/cmd/gau@${GAU_VERSION}
+
+FROM ghcr.io/baarai/artex-worker:0.7.1@sha256:bceb73b46e20b1b9ba3b379b5228beb4f9be76a203e8a56eb2b55f71fb6481c3
+
+USER root
+
+# Same panel-baked Web tools as Dockerfile.worker-web.
+COPY --from=ghcr.io/baarai/artex:0.7.1@sha256:4ff590c3234af26bfcfe0854456c5a99f19d66b81ba3c8853b3282a41f69c436 /usr/local/bin/httpx \
+     /usr/local/bin/ffuf \
+     /usr/local/bin/nuclei \
+     /usr/local/bin/subfinder \
+     /usr/local/bin/katana \
+     /usr/local/bin/dalfox \
+     /usr/local/bin/
+COPY --from=ghcr.io/baarai/artex:0.7.1@sha256:4ff590c3234af26bfcfe0854456c5a99f19d66b81ba3c8853b3282a41f69c436 /opt/nuclei-templates /opt/nuclei-templates
+COPY --from=ghcr.io/baarai/artex:0.7.1@sha256:4ff590c3234af26bfcfe0854456c5a99f19d66b81ba3c8853b3282a41f69c436 /opt/sqlmap /opt/sqlmap
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+         whatweb wafw00f wget ncat sshpass proxychains4 tmux procps file unzip \
+         python3-requests python3-yaml python3-bs4 python3-colorama \
+         default-jre-headless maven php-cli \
+         libnet-ssleay-perl libio-socket-ssl-perl libjson-perl libxml-writer-perl \
+    && rm -rf /var/lib/apt/lists/* \
+    && chmod 0755 /usr/local/bin/httpx /usr/local/bin/ffuf /usr/local/bin/nuclei \
+         /usr/local/bin/subfinder /usr/local/bin/katana /usr/local/bin/dalfox \
+         /opt/sqlmap/sqlmap.py
+
+# ProjectDiscovery DNS/port tools, pinned releases (same as Dockerfile.worker-web).
+RUN set -eux; \
+    mkdir -p /tmp/pd; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+      https://github.com/projectdiscovery/dnsx/releases/download/v1.3.1/dnsx_1.3.1_linux_amd64.zip \
+      -o /tmp/pd/dnsx.zip; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+      https://github.com/projectdiscovery/naabu/releases/download/v2.8.0/naabu_2.8.0_linux_amd64.zip \
+      -o /tmp/pd/naabu.zip; \
+    unzip -q /tmp/pd/dnsx.zip -d /tmp/pd/x; \
+    install -m 0755 /tmp/pd/x/dnsx /usr/local/bin/dnsx; \
+    unzip -q /tmp/pd/naabu.zip -d /tmp/pd/y; \
+    install -m 0755 /tmp/pd/y/naabu /usr/local/bin/naabu; \
+    rm -rf /tmp/pd
+
+# nikto and the panel's nmap/sqlmap wrappers are kept identical to worker-web.
+RUN set -eux; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+      https://github.com/sullo/nikto/archive/refs/tags/2.6.1.tar.gz -o /tmp/nikto.tar.gz; \
+    mkdir -p /opt/nikto; \
+    tar -xzf /tmp/nikto.tar.gz -C /opt/nikto --strip-components=1; \
+    rm -f /tmp/nikto.tar.gz; \
+    printf '%s\n' '#!/bin/sh' 'exec /usr/bin/perl /opt/nikto/program/nikto.pl "$@"' > /usr/local/bin/nikto; \
+    chmod 0755 /usr/local/bin/nikto /opt/nikto/program/nikto.pl; \
+    perl -c /opt/nikto/program/nikto.pl
+RUN printf '%s\n' '#!/bin/sh' 'exec /usr/bin/python3 /opt/sqlmap/sqlmap.py "$@"' > /usr/local/bin/sqlmap \
+    && chmod 0755 /usr/local/bin/sqlmap \
+    && rm -f /usr/local/bin/sqlmapapi.py
+
+# gau: a small Go binary used by url_history.
+COPY --from=gau-build /go/bin/gau /usr/local/bin/gau
+RUN chmod 0755 /usr/local/bin/gau
+
+# Heavy exploit tools are pinned to source commits. Their libraries are the
+# value; the wrappers in agent/heavy_tools.go only pass arguments and parse
+# output. Build Java payloads locally so no prebuilt jar is trusted.
+ARG COMMIX_COMMIT=fb90bfa
+ARG SSTIMAP_COMMIT=1c27fdb
+ARG YSOSERIAL_COMMIT=218bcff
+ARG PHPGGC_COMMIT=f8aebde
+RUN set -eux; \
+    git clone --quiet https://github.com/commixproject/commix.git /opt/commix; \
+    git -C /opt/commix checkout --quiet ${COMMIX_COMMIT}; \
+    git clone --quiet https://github.com/vladko312/SSTImap.git /opt/sstimap; \
+    git -C /opt/sstimap checkout --quiet ${SSTIMAP_COMMIT}; \
+    git clone --quiet https://github.com/frohoff/ysoserial.git /opt/ysoserial-src; \
+    git -C /opt/ysoserial-src checkout --quiet ${YSOSERIAL_COMMIT}; \
+    git clone --quiet https://github.com/ambionics/phpggc.git /opt/phpggc-src; \
+    git -C /opt/phpggc-src checkout --quiet ${PHPGGC_COMMIT}; \
+    mv /opt/phpggc-src/phpggc /opt/phpggc; \
+    chmod 0755 /opt/phpggc; \
+    cd /opt/ysoserial-src && mvn -q -DskipTests package; \
+    mkdir -p /opt/ysoserial; find /opt/ysoserial-src/target -maxdepth 1 -name 'ysoserial-*-all.jar' -exec cp {} /opt/ysoserial/ysoserial.jar \;; \
+    test -s /opt/ysoserial/ysoserial.jar
+
+RUN printf '%s\n' '#!/bin/sh' 'exec /usr/bin/python3 /opt/commix/commix.py "$@"' > /usr/local/bin/commix \
+    && printf '%s\n' '#!/bin/sh' 'exec /usr/bin/python3 /opt/sstimap/sstimap.py "$@"' > /usr/local/bin/sstimap \
+    && printf '%s\n' '#!/bin/sh' 'exec /usr/bin/php /opt/phpggc "$@"' > /usr/local/bin/phpggc \
+    && printf '%s\n' '#!/bin/sh' 'exec java -jar /opt/ysoserial/ysoserial.jar "$@"' > /usr/local/bin/ysoserial \
+    && chmod 0755 /usr/local/bin/commix /usr/local/bin/sstimap /usr/local/bin/phpggc /usr/local/bin/ysoserial
+
+COPY artex-nmap /usr/local/bin/nmap
+RUN chmod 0755 /usr/local/bin/nmap
+COPY wordlists /opt/wordlists
+COPY skills /app/skills
+COPY scripts/worker-skill-smoke.sh /scripts/worker-skill-smoke.sh
+COPY scripts/worker-web-plus-smoke.sh /scripts/worker-web-plus-smoke.sh
+RUN chmod -R a+rX /opt/wordlists /app/skills \
+    && chmod 0755 /scripts/worker-skill-smoke.sh /scripts/worker-web-plus-smoke.sh \
+    && find /opt/wordlists -name '*.sh' -exec chmod 0755 {} +
+
+ENV WORDLISTS_DIR=/opt/wordlists \
+    FFUF_WORDLISTS_DIR=/opt/wordlists \
+    NUCLEI_TEMPLATES_DIR=/opt/nuclei-templates \
+    DISABLE_NUCLEI_TEMPLATES_PUBLIC_DOWNLOAD=true \
+    NUCLEI_DISABLE_UPDATE_CHECK=true
+
+USER 10001:10001
+WORKDIR /workspace

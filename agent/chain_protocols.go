@@ -39,6 +39,14 @@ func (t *ToolSet) chainProtocolProbe(ctx context.Context, p arsenal.Probe, targe
 		return runRedisProbe(ctx, p, target, vars, timeout, maxBody)
 	case "mysql":
 		return runMySQLProbe(ctx, p, target, vars, timeout)
+	case "command":
+		return runCommandProbe(ctx, p, target, vars, timeout)
+	case "artifact":
+		return runArtifactProbe(ctx, p, target, vars, timeout)
+	case "browser":
+		return runBrowserProbe(ctx, p, target, vars, timeout)
+	case "tool":
+		return t.runToolProbe(ctx, p, target, vars, timeout)
 	case "ssrf":
 		return t.runSSRFProbe(ctx, p, target, vars, timeout, maxBody, follow)
 	default:

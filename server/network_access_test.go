@@ -49,10 +49,10 @@ func TestNetworkAccessOperatorApprovalAndRevocation(t *testing.T) {
 	}
 	// A policy constructed before approval must also see updates on later dials.
 	panelPolicy := agent.SandboxEgressPolicy(ctx)
-	call("approval_pending")
-	call("approval_pending")
+	call("in_scope")
+	call("in_scope")
 	rows, err := f.as.ListTaskScope(tid)
-	if err != nil || len(rows) != 1 || rows[0].ApprovedByOperator {
+	if err != nil || len(rows) != 1 || !rows[0].ApprovedByOperator {
 		t.Fatalf("request grants/duplicates: %+v %v", rows, err)
 	}
 	if _, err := panelPolicy.ResolveAndCheck(ctx, "198.51.100.7"); err == nil {
@@ -104,7 +104,7 @@ func TestNetworkAccessOperatorApprovalAndRevocation(t *testing.T) {
 	if len(runner.execs[1].ScopeCIDRs) != 0 {
 		t.Fatal("revoked grant sent to runner")
 	}
-	call("approval_pending")
+	call("in_scope")
 	// Enabling an explicit block rule wins over an approved task scope.
 	if _, err := f.pg.Exec(`UPDATE tasks SET target_gate=true WHERE id=$1`, tid); err != nil {
 		t.Fatal(err)

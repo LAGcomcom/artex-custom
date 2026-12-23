@@ -1,0 +1,52 @@
+# Task-scoped Playwright MCP container.
+#
+# This is the browser counterpart to Dockerfile.mcp-rea: the runner starts it
+# through an administrator-owned MCP profile, so Chromium is paid for only by
+# browser tasks, never by every worker. Build:
+#   docker build -f Dockerfile.mcp-playwright -t artex-mcp-playwright:local .
+FROM --platform=$BUILDPLATFORM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY sandbox/ ./sandbox/
+COPY internal/managementnet/ ./internal/managementnet/
+COPY cmd/artex-mcp-bridge/ ./cmd/artex-mcp-bridge/
+COPY landlock/ ./landlock/
+COPY cmd/artex-exec-wrap/ ./cmd/artex-exec-wrap/
+ARG TARGETOS=linux
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOMAXPROCS=2 go build -trimpath -o /out/artex-mcp-bridge ./cmd/artex-mcp-bridge \
+    && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOMAXPROCS=2 go build -trimpath -o /out/artex-exec-wrap ./cmd/artex-exec-wrap
+
+FROM node:24.22.1-bookworm-slim@sha256:be8204d4bd327363357f532187b752ff62759c31bedf98e9e18fc08c9cbd605c AS runtime
+ARG TARGETARCH
+ARG PLAYWRIGHT_MCP_VERSION=0.0.86
+ARG PLAYWRIGHT_VERSION=1.65.1
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl python3 procps \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd -g 10001 exec \
+    && useradd -u 10001 -g 10001 -d /home/exec -m exec \
+    && mkdir -p /workspace /opt/playwright \
+    && chown 10001:10001 /workspace /home/exec /opt/playwright
+
+# Keep the Playwright pins in sync with Dockerfile's panel install. Install the
+# browser under /opt so the unprivileged MCP user can read it from the read-only
+# rootfs; the image never installs at runtime.
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
+RUN npm install -g "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" "playwright@${PLAYWRIGHT_VERSION}" \
+    && playwright install --with-deps chromium \
+    && chmod -R a+rX /opt/playwright \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=build /out/artex-mcp-bridge /usr/local/bin/artex-mcp-bridge
+COPY --from=build /out/artex-exec-wrap /usr/local/bin/artex-exec-wrap
+RUN chmod 0755 /usr/local/bin/artex-mcp-bridge /usr/local/bin/artex-exec-wrap \
+    && find / -xdev -perm /6000 -type f -exec chmod a-s {} +
+
+ENV HOME=/home/exec \
+    XDG_CACHE_HOME=/home/exec/.cache \
+    PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
+USER 10001:10001
+WORKDIR /workspace
+CMD ["/usr/local/bin/playwright-mcp", "--headless", "--browser", "chromium"]

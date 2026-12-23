@@ -259,7 +259,11 @@ func (d *DB) FinishFindingRetest(id int64, status, reason string) error {
 	// The human disposition (status) is not touched here.
 	if finalStatus == "completed" && (verdict == "reproduced" || verdict == "fixed") {
 		note := fmt.Sprintf("retest #%d: %s — %s", id, verdict, truncateRunes(summary, retestNoteSummaryRunes))
-		if _, err := tx.Exec(`UPDATE findings SET verification_status='verified', verification_note=$2
+		// A reproduced/fixed retest is the same strength of evidence as an S1
+		// POE L3 declaration (the impact was observed again), so it also lifts
+		// the stored POE floor. Confirmation requires poe_level>=3; without this
+		// a retest-verified finding could never be marked confirmed.
+		if _, err := tx.Exec(`UPDATE findings SET verification_status='verified', poe_level=GREATEST(poe_level,3), verification_note=$2
 			WHERE id=$1 AND verification_status IN ('unverified','not_assessed','blocked')`, findingID, note); err != nil {
 			return err
 		}

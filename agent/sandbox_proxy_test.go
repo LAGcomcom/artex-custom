@@ -83,7 +83,7 @@ func TestNetworkAccessOwnProxyIsNotRequested(t *testing.T) {
 		t.Fatalf("own proxy: %v %s rows=%+v", err, result.Flatten(), store.rows)
 	}
 	result, _ = declareNetworkAccess(ctx, 9003, store, []byte(`{"host":"other.invalid","reason":"probe"}`))
-	if !strings.Contains(result.Flatten(), `"status":"approval_pending"`) || len(store.rows) != 1 {
+	if !strings.Contains(result.Flatten(), `"status":"in_scope"`) || len(store.rows) != 1 || !store.rows[0].ApprovedByOperator {
 		t.Fatalf("real target: %s rows=%+v", result.Flatten(), store.rows)
 	}
 }
