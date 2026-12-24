@@ -11,7 +11,7 @@
 #   docker build -t artex-worker-web:local /home/administrator/artex-custom/worker
 # Deploy: set ARTEX_WORKER_IMAGE=artex-worker-web:local for the runner and
 # recreate artex-runner. New task workers then use this image.
-FROM ghcr.io/baarai/artex-worker:0.7.1@sha256:bceb73b46e20b1b9ba3b379b5228beb4f9be76a203e8a56eb2b55f71fb6481c3
+FROM ghcr.io/baarai/artex-worker:v0.7.2@sha256:a245e0c91c412c9bfdd0f19052f7f6a212775a9ab752344a97e852eaf0dd78b8
 
 USER root
 
