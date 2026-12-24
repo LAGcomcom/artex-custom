@@ -10,7 +10,7 @@
 # server/playwright_pins_test.go.
 FROM node:24.22.1-bookworm-slim@sha256:be8204d4bd327363357f532187b752ff62759c31bedf98e9e18fc08c9cbd605c AS node
 
-FROM ghcr.io/baarai/artex-worker:0.7.1@sha256:bceb73b46e20b1b9ba3b379b5228beb4f9be76a203e8a56eb2b55f71fb6481c3
+FROM ghcr.io/baarai/artex-worker:v0.7.2@sha256:a245e0c91c412c9bfdd0f19052f7f6a212775a9ab752344a97e852eaf0dd78b8
 
 USER root
 ARG PLAYWRIGHT_CLI_VERSION=0.1.25
