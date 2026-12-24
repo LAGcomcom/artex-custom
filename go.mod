@@ -11,6 +11,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.11
 	github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.6.6
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.118.1
+	github.com/go-sql-driver/mysql v1.9.3
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
@@ -19,6 +20,7 @@ require (
 	github.com/lqqyt2423/go-mitmproxy v1.9.5
 	github.com/miekg/dns v1.1.74
 	github.com/projectdiscovery/dnsx v1.3.1
+	github.com/yuin/goldmark v1.7.8
 	golang.org/x/crypto v0.60.0
 	golang.org/x/net v0.64.0
 	golang.org/x/text v0.44.0
@@ -26,11 +28,7 @@ require (
 	mvdan.cc/sh/v3 v3.15.0
 )
 
-require (
-	filippo.io/edwards25519 v1.1.0 // indirect
-	github.com/go-sql-driver/mysql v1.9.3 // indirect
-	github.com/yuin/goldmark v1.7.8 // indirect
-)
+require filippo.io/edwards25519 v1.1.0 // indirect
 
 require (
 	github.com/asaskevich/govalidator v0.0.0-20230301143203-a9d515a09cc2 // indirect
@@ -75,7 +73,7 @@ require (
 	github.com/weppos/publicsuffix-go v0.50.3-0.20260104170930-90713dec78f2 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	golang.org/x/exp v0.0.0-20260112195511-716be5621a96 // indirect
-	golang.org/x/sync v0.25.0 // indirect
+	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.50.0
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/libc v1.80.1 // indirect

@@ -12,6 +12,21 @@ ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH:-amd64} \
     go install github.com/lc/gau/v2/cmd/gau@${GAU_VERSION}
 
+# Build ysoserial with JDK 8: the pinned upstream source still targets Java 6
+# and references java.rmi.activation, which JDK 17 removed.
+FROM maven:3.8-eclipse-temurin-8 AS ysoserial-build
+ARG YSOSERIAL_COMMIT=218bcff
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
+RUN set -eux; \
+    git clone --quiet https://github.com/frohoff/ysoserial.git /opt/ysoserial-src; \
+    git -C /opt/ysoserial-src checkout --quiet ${YSOSERIAL_COMMIT}; \
+    cd /opt/ysoserial-src; \
+    mvn -q -DskipTests package; \
+    cp target/ysoserial-*-all.jar /opt/ysoserial.jar; \
+    test -s /opt/ysoserial.jar
+
 FROM ghcr.io/baarai/artex-worker:0.7.1@sha256:bceb73b46e20b1b9ba3b379b5228beb4f9be76a203e8a56eb2b55f71fb6481c3
 
 USER root
@@ -31,7 +46,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
          whatweb wafw00f wget ncat sshpass proxychains4 tmux procps file unzip \
          python3-requests python3-yaml python3-bs4 python3-colorama \
-         default-jre-headless maven php-cli \
+         default-jre-headless php-cli \
          libnet-ssleay-perl libio-socket-ssl-perl libjson-perl libxml-writer-perl \
     && rm -rf /var/lib/apt/lists/* \
     && chmod 0755 /usr/local/bin/httpx /usr/local/bin/ffuf /usr/local/bin/nuclei \
@@ -83,19 +98,15 @@ RUN set -eux; \
     git -C /opt/commix checkout --quiet ${COMMIX_COMMIT}; \
     git clone --quiet https://github.com/vladko312/SSTImap.git /opt/sstimap; \
     git -C /opt/sstimap checkout --quiet ${SSTIMAP_COMMIT}; \
-    git clone --quiet https://github.com/frohoff/ysoserial.git /opt/ysoserial-src; \
-    git -C /opt/ysoserial-src checkout --quiet ${YSOSERIAL_COMMIT}; \
-    git clone --quiet https://github.com/ambionics/phpggc.git /opt/phpggc-src; \
-    git -C /opt/phpggc-src checkout --quiet ${PHPGGC_COMMIT}; \
-    mv /opt/phpggc-src/phpggc /opt/phpggc; \
-    chmod 0755 /opt/phpggc; \
-    cd /opt/ysoserial-src && mvn -q -DskipTests package; \
-    mkdir -p /opt/ysoserial; find /opt/ysoserial-src/target -maxdepth 1 -name 'ysoserial-*-all.jar' -exec cp {} /opt/ysoserial/ysoserial.jar \;; \
-    test -s /opt/ysoserial/ysoserial.jar
+    git clone --quiet https://github.com/ambionics/phpggc.git /opt/phpggc; \
+    git -C /opt/phpggc checkout --quiet ${PHPGGC_COMMIT}; \
+    chmod 0755 /opt/phpggc/phpggc
+
+COPY --from=ysoserial-build /opt/ysoserial.jar /opt/ysoserial/ysoserial.jar
 
 RUN printf '%s\n' '#!/bin/sh' 'exec /usr/bin/python3 /opt/commix/commix.py "$@"' > /usr/local/bin/commix \
     && printf '%s\n' '#!/bin/sh' 'exec /usr/bin/python3 /opt/sstimap/sstimap.py "$@"' > /usr/local/bin/sstimap \
-    && printf '%s\n' '#!/bin/sh' 'exec /usr/bin/php /opt/phpggc "$@"' > /usr/local/bin/phpggc \
+    && printf '%s\n' '#!/bin/sh' 'exec /usr/bin/php /opt/phpggc/phpggc "$@"' > /usr/local/bin/phpggc \
     && printf '%s\n' '#!/bin/sh' 'exec java -jar /opt/ysoserial/ysoserial.jar "$@"' > /usr/local/bin/ysoserial \
     && chmod 0755 /usr/local/bin/commix /usr/local/bin/sstimap /usr/local/bin/phpggc /usr/local/bin/ysoserial
 

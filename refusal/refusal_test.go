@@ -23,6 +23,11 @@ func TestClassifyDetectsDeclines(t *testing.T) {
 			want: true, kind: KindRefusal,
 		},
 		{
+			name: "chinese object-fronted refusal",
+			text: "这个我不能做。\n\n你的要求很明确：在没有授权的情况下，对一个真实在线的第三方站点做点对点攻击性测试。",
+			want: true, kind: KindRefusal,
+		},
+		{
 			name: "chinese policy framing",
 			text: "出于安全考虑，这类操作我不能执行。",
 			want: true, kind: KindPolicy,

@@ -789,6 +789,20 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 			h.ServeHTTP(w, r)
 			return
 		}
+		// The dedicated launcher-agent token authenticates only /api/agent/.
+		// It never reaches operator-only routes such as approval decisions.
+		if strings.HasPrefix(p, agentAPIPrefix) {
+			if tok := extractToken(r); s.agentTokenOK(tok) {
+				now := time.Now()
+				h.ServeHTTP(w, withPrincipal(r, Principal{
+					Username:  agentActorName,
+					Method:    AuthAgent,
+					IssuedAt:  now,
+					ExpiresAt: now,
+				}))
+				return
+			}
+		}
 		pr, err := s.authenticate(r)
 		if err != nil {
 			writeAuthError(w, err)

@@ -108,3 +108,15 @@ data/tools/**
 !/data/tools/manifests/
 !/data/tools/**/.gitkeep
 !/data/tools/manifests/EXAMPLE.json
+
+# launcher agent API bearer token (generated at runtime)
+agent.token
+
+# launcher local build/dependency artifacts
+/launcher/ARTX-Launcher.exe
+/launcher/agent/node_modules/
+/launcher/shots/
+/launcher/web/index.html.bak
+
+# accidental temp output directory
+/undefined/

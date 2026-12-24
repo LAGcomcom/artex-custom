@@ -17,6 +17,9 @@ const (
 	// AuthLegacyToken is a token from a release before session rows. It has
 	// no session id, so logout cannot revoke it (legacyTokenOK).
 	AuthLegacyToken AuthMethod = "legacy_token"
+	// AuthAgent is the dedicated launcher-agent bearer token from
+	// keyDir/agent.token. It is accepted only on /api/agent/ routes.
+	AuthAgent AuthMethod = "agent_token"
 )
 
 // Principal is the authenticated caller of a request. principalForToken

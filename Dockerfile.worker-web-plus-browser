@@ -1,0 +1,37 @@
+# ARTEX worker image with the web-plus toolchain and Playwright runtime.
+#
+# The deployment uses one worker image per runner, so build the plus image first
+# and layer the browser runtime on top to keep both tool sets available:
+#   docker build -f Dockerfile.worker-web-plus -t artex-worker-web-plus:local .
+#   docker build -f Dockerfile.worker-web-plus-browser -t artex-worker-web-plus-browser:local .
+#   ARTEX_WORKER_IMAGE=artex-worker-web-plus-browser:local
+FROM node:24.22.1-bookworm-slim@sha256:be8204d4bd327363357f532187b752ff62759c31bedf98e9e18fc08c9cbd605c AS node
+
+FROM artex-worker-web-plus:local
+
+USER root
+ARG PLAYWRIGHT_CLI_VERSION=0.1.25
+ARG PLAYWRIGHT_VERSION=1.65.1
+
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -sf ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+    && mkdir -p /opt/playwright /home/exec/.cache \
+    && chown -R 10001:10001 /opt/playwright /home/exec
+
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright \
+    HOME=/home/exec \
+    XDG_CACHE_HOME=/home/exec/.cache
+
+RUN npm install -g "@playwright/cli@$PLAYWRIGHT_CLI_VERSION" "playwright@$PLAYWRIGHT_VERSION" \
+    && playwright-cli --help \
+    && playwright install --with-deps chromium \
+    && chmod -R a+rX /opt/playwright \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY scripts/worker-web-browser-smoke.sh /scripts/worker-web-browser-smoke.sh
+RUN chmod 0755 /scripts/worker-web-browser-smoke.sh
+
+USER 10001:10001
+WORKDIR /workspace

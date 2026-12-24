@@ -638,7 +638,7 @@ func plannerSystem(goal, dataDir, workDir string) string {
 
 func plannerSystemWithMode(goal, dataDir, workDir string, compact bool) string {
 	body := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
-	return body + plannerCompactSystemNote(compact) + untrustedDataRules + artifactSpec(workDir) + noiseProfileBlock()
+	return body + plannerCompactSystemNote(compact) + untrustedDataRules + artifactSpec(workDir) + noiseProfileBlock() + operatorAuthorityTail(body)
 }
 
 // Plan runs one planning round. emit, if non-nil, receives the planner's execution
@@ -842,6 +842,12 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 		opts.Hooks = hooks
 	}
 	opts.Hooks = wrapPlannerBudgetHooks(opts.Hooks, budgetRound)
+	// A planner can decline to plan in prose just like a worker can decline to
+	// execute. Harden it before the planning round is allowed to end, otherwise
+	// the task stalls with a polite paragraph and no new intents.
+	var refusalProbe *RefusalProbe
+	opts.Hooks, refusalProbe = NewRefusalGuard(opts.Hooks)
+	ctx = WithRefusalProbe(ctx, refusalProbe)
 	opts.Hooks = SpillHooks(opts.Hooks, opts.ToolOutputDir)
 	// The session id is the provider-side identity (session header, usage metering)
 	// with or without persistence; Norma only puts it on ctx when it writes a transcript.

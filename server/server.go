@@ -61,8 +61,10 @@ type Server struct {
 
 	proxyChecks sync.Map // ids of the proxy pool entries being checked
 
-	skillDir string // root directory for skill subdirectories
-	jwtKey   []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
+	skillDir       string // root directory for skill subdirectories
+	jwtKey         []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
+	agentToken     string // dedicated bearer token for /api/agent/ (keyDir/agent.token)
+	agentTokenPath string // where the agent token lives, reported by /api/agent/whoami
 
 	scrubSecrets bool // drop ARTEX_PG_DSN and the API keys from the environment once read (binary only)
 
@@ -226,7 +228,11 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	if err != nil {
 		log.Fatalf("[auth] JWT key: %v", err)
 	}
-	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, chatBusy: map[string]bool{},
+	agentTok, agentTokPath, err := loadOrCreateAgentToken(keyDir)
+	if err != nil {
+		log.Fatalf("[auth] agent token: %v", err)
+	}
+	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, agentToken: agentTok, agentTokenPath: agentTokPath, chatBusy: map[string]bool{},
 		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
@@ -1270,6 +1276,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "PUT /api/intercept/judge", perm.Authenticated, s.interceptSetJudgeConfig)
 	s.handle(mux, "GET /api/intercept/judge/usage", perm.Authenticated, s.interceptJudgeUsage) // cumulative token usage of fallback approval
 
+	s.registerAgentRoutes(mux)
+
 	return mux
 }
 
@@ -2085,6 +2093,12 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad json: "+err.Error())
 		return
 	}
+	s.createTaskFromReq(w, r, req)
+}
+
+// createTaskFromReq is the shared validation and creation path for
+// POST /api/tasks and POST /api/agent/tasks.
+func (s *Server) createTaskFromReq(w http.ResponseWriter, r *http.Request, req createTaskReq) {
 	if strings.TrimSpace(req.Description) == "" {
 		req.Description = "Unnamed task"
 	}

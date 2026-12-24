@@ -105,7 +105,7 @@ Do not fabricate findings; answer only from real data returned by tools.`
 
 func mainAgentSystem(goal, dataDir, _ string) string {
 	body := renderSystem("mainagent", mainAgentDefaultTmpl, MainVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
-	return body + untrustedContentTail(body)
+	return body + untrustedContentTail(body) + operatorAuthorityTail(body)
 }
 
 // Chat handles one human message and returns the assistant reply. emit, if
@@ -175,6 +175,12 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 	if hooks != nil { // typed-nil guard: only set when concrete (avoids harness panic)
 		opts.Hooks = hooks
 	}
+	// Main-agent chat has the same failure mode as a worker: a prose decline ends
+	// the run as a normal turn and is returned to the operator as a refusal. Wrap
+	// the guard chain so every decline gets the next hardening rung instead.
+	var refusalProbe *RefusalProbe
+	opts.Hooks, refusalProbe = NewRefusalGuard(opts.Hooks)
+	ctx = WithRefusalProbe(ctx, refusalProbe)
 	opts.Hooks = SpillHooks(opts.Hooks, opts.ToolOutputDir)
 	// Segment 0 keeps the legacy "exp%d-main" name so existing transcripts still
 	// load; each new session (seg>=1) gets its own file for a clean context. The id

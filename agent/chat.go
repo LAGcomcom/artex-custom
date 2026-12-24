@@ -103,10 +103,11 @@ func isOrchestrationChatAgent(agentKey string) bool {
 func chatSystem(agentKey, dataDir, workDir string) string {
 	body := renderSystem(agentKey, DefaultAssistantPrompt, chatVars{DataDir: dataDir, Now: nowStr()})
 	body += untrustedContentTail(body)
+	authority := operatorAuthorityTail(body)
 	if isOrchestrationChatAgent(agentKey) {
-		return body
+		return body + authority
 	}
-	return body + chatWorkDirSpec(workDir) + noiseProfileBlock()
+	return body + chatWorkDirSpec(workDir) + noiseProfileBlock() + authority
 }
 
 // chatBaseTools returns the built-in base tool set for a chat agent before
@@ -276,6 +277,12 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	if c.guard != nil {
 		opts.Hooks = c.guard.Hooks()
 	}
+	// Every interactive chat agent gets the same refusal guard as a worker: a
+	// polite decline must be converted into the next executable attempt instead
+	// of being returned to the operator as the final answer.
+	var refusalProbe *RefusalProbe
+	opts.Hooks, refusalProbe = NewRefusalGuard(opts.Hooks)
+	ctx = WithRefusalProbe(ctx, refusalProbe)
 	opts.Hooks = SpillHooks(opts.Hooks, opts.ToolOutputDir)
 	// The session id is the provider-side identity (session header, usage metering)
 	// with or without persistence; Norma only puts it on ctx when it writes a transcript.

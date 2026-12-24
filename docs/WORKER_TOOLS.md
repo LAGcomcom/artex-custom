@@ -147,6 +147,21 @@ browser probes now fail closed in `ARTEX_SANDBOX=required` if this image (or
 another image carrying `playwright-cli`) is not selected, instead of silently
 running Chromium on the panel host.
 
+### Combined web-plus + browser overlay
+
+Because the runner selects one worker image per deployment, `Dockerfile.worker-web-plus-browser`
+layers the browser runtime on top of `artex-worker-web-plus:local`. Build the
+plus image first and then the combined image:
+
+```sh
+docker build -f Dockerfile.worker-web-plus -t artex-worker-web-plus:local .
+docker build -f Dockerfile.worker-web-plus-browser -t artex-worker-web-plus-browser:local .
+# ARTEX_WORKER_IMAGE=artex-worker-web-plus-browser:local
+```
+
+This keeps the five heavy tools and `playwright-cli` available to the same
+worker, which avoids choosing between `web-deserialization` and browser probes.
+
 ## Native Web tools (no extra worker binary)
 
 These tools run in the panel process and share the recording proxy, target gate,

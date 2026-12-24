@@ -155,9 +155,11 @@ ARG FRIDA_VERSION=17.23.2
 ARG FRIDA_TOOLS_VERSION=14.11.0
 RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
+    sed -i 's/Components: main/Components: main contrib non-free non-free-firmware/' /etc/apt/sources.list.d/debian.sources; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       bash ca-certificates curl wget dnsutils git iputils-ping jq netcat-openbsd \
+      file unzip \
       nmap openssh-client perl python3 procps tmux \
       nikto whatweb wafw00f python3-impacket python3-scapy python3-requests \
       python3-bs4 python3-yaml \
@@ -248,7 +250,8 @@ COPY --from=tools /out/ /usr/local/bin/
 COPY --from=tools /opt/sqlmap /opt/sqlmap
 COPY --from=tools /opt/nuclei-templates /opt/nuclei-templates
 RUN chmod 0755 /opt/sqlmap/sqlmap.py \
-    && ln -sf /opt/sqlmap/sqlmap.py /usr/local/bin/sqlmap
+    && ln -sf /opt/sqlmap/sqlmap.py /usr/local/bin/sqlmap \
+    && ln -sf /usr/bin/python3 /usr/local/bin/python
 
 COPY wordlists/ /opt/wordlists/
 RUN chmod -R a+rX /opt/wordlists
